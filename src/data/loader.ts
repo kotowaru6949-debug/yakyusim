@@ -17,10 +17,13 @@ export const PITCHERS_URL =
 
 const DB_NAME = 'yakyusim_cache_v1';
 const STORE_NAME = 'datasets';
-const CACHE_TTL_MS = 1000 * 60 * 60 * 24; // 24 hours
 
 interface CachedPayload {
   savedAt: number;
+  battersEtag: string | null;
+  pitchersEtag: string | null;
+  battersLastMod: string | null;
+  pitchersLastMod: string | null;
   batters: RawBatter[];
   pitchers: RawPitcher[];
 }
@@ -30,6 +33,10 @@ export interface LoadedDataset {
   pitchers: PitcherCard[];
   allCards: PlayerCard[];
   rawCount: { batters: number; pitchers: number };
+  yearRange: { min: number; max: number };
+  availableTeams: string[];
+  dataUpdatedAt: string | null;
+  wasUpdatedFromServer: boolean;
   source: 'cache' | 'network' | 'local';
   loadedAt: number;
 }
@@ -190,6 +197,7 @@ export function normalizeDataset(
   rawBatters: RawBatter[],
   rawPitchers: RawPitcher[],
   source: LoadedDataset['source'],
+  meta?: { dataUpdatedAt?: string | null; wasUpdatedFromServer?: boolean },
 ): LoadedDataset {
   // Compute mean K-BB% per year+league for derived K-BB%+ (weighted by IP)
   const kbbSum: Record<string, { w: number; sum: number }> = {};
@@ -294,11 +302,32 @@ export function normalizeDataset(
   assignGroupTiers(pitchers.filter((p) => p.naturalRole === 'SP'));
   assignGroupTiers(pitchers.filter((p) => p.naturalRole !== 'SP'));
 
+  let minYear = Infinity;
+  let maxYear = -Infinity;
+  const teamSet = new Set<string>();
+  for (const r of rawBatters) {
+    if (r.year < minYear) minYear = r.year;
+    if (r.year > maxYear) maxYear = r.year;
+    if (r.team) teamSet.add(r.team);
+  }
+  for (const r of rawPitchers) {
+    if (r.year < minYear) minYear = r.year;
+    if (r.year > maxYear) maxYear = r.year;
+    if (r.team) teamSet.add(r.team);
+  }
+  const yearRange =
+    minYear <= maxYear ? { min: minYear, max: maxYear } : { min: 1950, max: 2026 };
+  const availableTeams = [...teamSet].sort((a, b) => a.localeCompare(b, 'ja'));
+
   return {
     batters,
     pitchers,
     allCards: [...batters, ...pitchers],
     rawCount: { batters: rawBatters.length, pitchers: rawPitchers.length },
+    yearRange,
+    availableTeams,
+    dataUpdatedAt: meta?.dataUpdatedAt ?? null,
+    wasUpdatedFromServer: Boolean(meta?.wasUpdatedFromServer),
     source,
     loadedAt: Date.now(),
   };
@@ -353,31 +382,117 @@ async function writeCache(payload: CachedPayload): Promise<void> {
   });
 }
 
+function pickNewerDate(a: string | null, b: string | null): string | null {
+  const ta = a ? Date.parse(a) : NaN;
+  const tb = b ? Date.parse(b) : NaN;
+  if (Number.isNaN(ta) && Number.isNaN(tb)) return null;
+  if (Number.isNaN(ta)) return new Date(tb).toISOString();
+  if (Number.isNaN(tb)) return new Date(ta).toISOString();
+  return new Date(Math.max(ta, tb)).toISOString();
+}
+
+async function fetchHeadMeta(url: string): Promise<{ etag: string | null; lastMod: string | null } | null> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const res = await fetch(url, {
+      method: 'HEAD',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    return {
+      etag: res.headers.get('etag'),
+      lastMod: res.headers.get('last-modified'),
+    };
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function loadNpbDataset(options?: {
   forceRefresh?: boolean;
   onProgress?: (message: string) => void;
 }): Promise<LoadedDataset> {
   const onProgress = options?.onProgress ?? (() => {});
+  let wasUpdatedFromServer = false;
 
   if (!options?.forceRefresh) {
-    onProgress('ローカルキャッシュを確認中...');
+    onProgress('ローカルキャッシュと更新状況を確認中...');
     const cached = await readCache();
-    if (cached && Date.now() - cached.savedAt < CACHE_TTL_MS) {
-      onProgress('キャッシュから選手データを構築中...');
-      return normalizeDataset(cached.batters, cached.pitchers, 'cache');
+    if (cached && cached.batters?.length && cached.pitchers?.length) {
+      const cachedUpdatedAt = pickNewerDate(
+        cached.battersLastMod ?? null,
+        cached.pitchersLastMod ?? null,
+      );
+      const [bHead, pHead] = await Promise.all([
+        fetchHeadMeta(BATTERS_URL),
+        fetchHeadMeta(PITCHERS_URL),
+      ]);
+
+      // If offline / HEAD blocked, safely fall back to cached copy
+      if (!bHead || !pHead) {
+        onProgress('オフラインキャッシュから選手データを構築中...');
+        return normalizeDataset(cached.batters, cached.pitchers, 'cache', {
+          dataUpdatedAt: cachedUpdatedAt,
+          wasUpdatedFromServer: false,
+        });
+      }
+
+      const hasReadableHeader = Boolean(
+        bHead.etag || bHead.lastMod || pHead.etag || pHead.lastMod,
+      );
+      const hasCachedHeader = Boolean(
+        cached.battersEtag || cached.battersLastMod || cached.pitchersEtag || cached.pitchersLastMod,
+      );
+
+      const matches = (
+        remote: { etag: string | null; lastMod: string | null },
+        cachedEtag: string | null | undefined,
+        cachedLastMod: string | null | undefined,
+      ) => {
+        if (remote.etag && cachedEtag && remote.etag !== cachedEtag) return false;
+        if (remote.lastMod && cachedLastMod && remote.lastMod !== cachedLastMod) return false;
+        return true;
+      };
+
+      if (
+        hasReadableHeader &&
+        hasCachedHeader &&
+        matches(bHead, cached.battersEtag, cached.battersLastMod) &&
+        matches(pHead, cached.pitchersEtag, cached.pitchersLastMod)
+      ) {
+        onProgress('最新キャッシュから選手データを構築中...');
+        return normalizeDataset(cached.batters, cached.pitchers, 'cache', {
+          dataUpdatedAt: pickNewerDate(bHead.lastMod, pHead.lastMod) ?? cachedUpdatedAt,
+          wasUpdatedFromServer: false,
+        });
+      }
+
+      // Server data changed (or cache lacked headers from older version) -> re-fetch!
+      wasUpdatedFromServer = hasCachedHeader;
+      onProgress('元データの更新を検知！最新JSONを取得中...');
     }
   }
 
-  onProgress('NPB統計データ（野手・投手JSON）を取得中...');
+  onProgress('最新のNPB統計データ（野手・投手JSON）を取得中...');
+  const bust = Date.now();
   const [bRes, pRes] = await Promise.all([
-    fetch(BATTERS_URL),
-    fetch(PITCHERS_URL),
+    fetch(`${BATTERS_URL}?v=${bust}`, { cache: 'no-store' }),
+    fetch(`${PITCHERS_URL}?v=${bust}`, { cache: 'no-store' }),
   ]);
   if (!bRes.ok || !pRes.ok) {
     throw new Error(
       `データ取得に失敗しました (batters: ${bRes.status}, pitchers: ${pRes.status})`,
     );
   }
+  const battersEtag = bRes.headers.get('etag');
+  const pitchersEtag = pRes.headers.get('etag');
+  const battersLastMod = bRes.headers.get('last-modified');
+  const pitchersLastMod = pRes.headers.get('last-modified');
+
   onProgress('データを解析・指標計算中...');
   const [rawBatters, rawPitchers] = (await Promise.all([
     bRes.json(),
@@ -386,9 +501,16 @@ export async function loadNpbDataset(options?: {
 
   await writeCache({
     savedAt: Date.now(),
+    battersEtag,
+    pitchersEtag,
+    battersLastMod,
+    pitchersLastMod,
     batters: rawBatters,
     pitchers: rawPitchers,
   });
 
-  return normalizeDataset(rawBatters, rawPitchers, 'network');
+  return normalizeDataset(rawBatters, rawPitchers, 'network', {
+    dataUpdatedAt: pickNewerDate(battersLastMod, pitchersLastMod),
+    wasUpdatedFromServer,
+  });
 }

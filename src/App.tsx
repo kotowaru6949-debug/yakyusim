@@ -13,8 +13,10 @@ import {
   clearHallOfFame,
   loadHallOfFame,
   loadLastFilter,
+  loadLastKnownMaxYear,
   saveHallOfFameEntry,
   saveLastFilter,
+  saveLastKnownMaxYear,
 } from './data/storage';
 import {
   FRANCHISE_BY_ID,
@@ -119,6 +121,27 @@ export default function App() {
         onProgress: setLoadMsg,
       });
       setDataset(ds);
+      const prevMax = loadLastKnownMaxYear();
+      setConfig((prev) => {
+        const shouldBumpEnd =
+          prevMax === null ||
+          prev.filter.yearEnd === prevMax ||
+          prev.filter.yearEnd > ds.yearRange.max;
+        const nextStart = Math.max(ds.yearRange.min, Math.min(ds.yearRange.max, prev.filter.yearStart));
+        const nextEnd = shouldBumpEnd
+          ? ds.yearRange.max
+          : Math.max(nextStart, Math.min(ds.yearRange.max, prev.filter.yearEnd));
+        if (nextStart === prev.filter.yearStart && nextEnd === prev.filter.yearEnd) {
+          return prev;
+        }
+        const nextConfig = {
+          ...prev,
+          filter: { ...prev.filter, yearStart: nextStart, yearEnd: nextEnd },
+        };
+        saveLastFilter(nextConfig.filter);
+        return nextConfig;
+      });
+      saveLastKnownMaxYear(ds.yearRange.max);
     } catch (err) {
       setLoadError(
         err instanceof Error ? err.message : 'データの読み込みに失敗しました',
@@ -305,6 +328,10 @@ export default function App() {
       allCards={dataset.allCards}
       rawCounts={dataset.rawCount}
       dataSource={dataset.source}
+      yearRange={dataset.yearRange}
+      availableTeams={dataset.availableTeams}
+      dataUpdatedAt={dataset.dataUpdatedAt}
+      wasUpdatedFromServer={dataset.wasUpdatedFromServer}
       config={config}
       hallOfFame={hallOfFame}
       onChangeConfig={handleChangeConfig}

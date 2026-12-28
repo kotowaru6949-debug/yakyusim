@@ -51,3 +51,24 @@ export function saveLastFilter(filter: PoolFilterConfig): void {
     // ignore
   }
 }
+
+const MAX_YEAR_KEY = 'yakyusim_last_max_year_v1';
+
+export function loadLastKnownMaxYear(): number | null {
+  try {
+    const raw = localStorage.getItem(MAX_YEAR_KEY);
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastKnownMaxYear(year: number): void {
+  try {
+    localStorage.setItem(MAX_YEAR_KEY, String(year));
+  } catch {
+    // ignore
+  }
+}

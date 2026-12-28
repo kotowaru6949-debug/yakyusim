@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RawBatter, RawPitcher } from '../../types/raw';
 import { normalizeDataset } from '../../data/loader';
+import { getEraPresets, getSingleYearShortcuts } from '../../data/teams';
 import {
   evaluatePoolAvailability,
   generateDraftPools,
@@ -243,5 +244,27 @@ describe('poolGenerator', () => {
     const avail = evaluatePoolAvailability(ds.allCards, config);
     expect(avail.overallStatus).toBe('insufficient');
     expect(avail.suggestions.length).toBeGreaterThan(0);
+  });
+
+  it('automatically picks up new future years and team names in dataset and presets', () => {
+    const batters = [
+      makeRawBatter(1, '新球団テスト', 'パ', 2027, '遊', 120),
+    ];
+    const pitchers = [
+      makeRawPitcher(1, '巨人', 'セ', 1950, 'SP', 88),
+    ];
+    const ds = normalizeDataset(batters, pitchers, 'network');
+    expect(ds.yearRange).toEqual({ min: 1950, max: 2027 });
+    expect(ds.availableTeams).toContain('新球団テスト');
+
+    const presets = getEraPresets(ds.yearRange.min, ds.yearRange.max);
+    const allPreset = presets.find((p) => p.id === 'all');
+    const reiwaPreset = presets.find((p) => p.id === 'reiwa');
+    expect(allPreset?.end).toBe(2027);
+    expect(reiwaPreset?.end).toBe(2027);
+
+    const shortcuts = getSingleYearShortcuts(2027);
+    expect(shortcuts[0]).toBe(2027);
+    expect(shortcuts).toContain(2026);
   });
 });

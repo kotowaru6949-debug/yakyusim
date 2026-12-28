@@ -15,13 +15,13 @@ import type { GameConfig, PoolFilterConfig, SeasonRecord, TeamSetup } from '../t
 import type { PlayerCard } from '../types/player';
 import {
   ALL_EXACT_TEAMS,
-  ERA_PRESETS,
   FRANCHISE_BY_ID,
   FRANCHISE_LINEAGES,
   REGIONAL_PRESETS,
-  SINGLE_YEAR_SHORTCUTS,
   formatFilterSummary,
   generateRandomTopic,
+  getEraPresets,
+  getSingleYearShortcuts,
 } from '../data/teams';
 import { evaluatePoolAvailability } from '../engine/poolGenerator';
 
@@ -29,6 +29,10 @@ interface SetupScreenProps {
   allCards: PlayerCard[];
   rawCounts: { batters: number; pitchers: number };
   dataSource: 'cache' | 'network' | 'local';
+  yearRange: { min: number; max: number };
+  availableTeams: string[];
+  dataUpdatedAt: string | null;
+  wasUpdatedFromServer: boolean;
   config: GameConfig;
   hallOfFame: SeasonRecord[];
   onChangeConfig: (next: GameConfig) => void;
@@ -41,6 +45,10 @@ export function SetupScreen({
   allCards,
   rawCounts,
   dataSource,
+  yearRange,
+  availableTeams,
+  dataUpdatedAt,
+  wasUpdatedFromServer,
   config,
   hallOfFame,
   onChangeConfig,
@@ -51,6 +59,23 @@ export function SetupScreen({
   const [lastTopicTitle, setLastTopicTitle] = useState<string | undefined>();
   const [topicBanner, setTopicBanner] = useState<{ title: string; description: string } | null>(null);
   const [showHof, setShowHof] = useState(false);
+  const [dismissUpdateBanner, setDismissUpdateBanner] = useState(false);
+
+  const eraPresets = useMemo(
+    () => getEraPresets(yearRange.min, yearRange.max),
+    [yearRange.min, yearRange.max],
+  );
+  const singleYearShortcuts = useMemo(
+    () => getSingleYearShortcuts(yearRange.max),
+    [yearRange.max],
+  );
+  const exactTeamOptions = useMemo(
+    () =>
+      [...new Set([...ALL_EXACT_TEAMS, ...availableTeams])].sort((a, b) =>
+        a.localeCompare(b, 'ja'),
+      ),
+    [availableTeams],
+  );
 
   const filter = config.filter;
   const activeTeams = config.teams.slice(0, config.leagueSize);
@@ -124,7 +149,7 @@ export function SetupScreen({
   };
 
   const handleRandomTopic = () => {
-    const topic = generateRandomTopic(lastTopicTitle);
+    const topic = generateRandomTopic(yearRange.min, yearRange.max, lastTopicTitle);
     setLastTopicTitle(topic.title);
     setTopicBanner({ title: topic.title, description: topic.description });
     updateFilter(topic.patch);
@@ -153,8 +178,13 @@ export function SetupScreen({
             年度別実在選手ドラフト＆高速ペナント
           </h1>
           <p className="text-xs text-slate-400">
-            データ元: 1950〜2026年 NPB実データ（野手 {rawCounts.batters.toLocaleString()}件・投手{' '}
-            {rawCounts.pitchers.toLocaleString()}件 / 読込: {dataSource === 'cache' ? 'キャッシュ' : dataSource === 'local' ? 'ローカル' : '最新取得'}）
+            データ元: {yearRange.min}〜{yearRange.max}年 NPB実データ（野手 {rawCounts.batters.toLocaleString()}件・投手{' '}
+            {rawCounts.pitchers.toLocaleString()}件 / 読込:{' '}
+            {dataSource === 'cache' ? '最新キャッシュ' : dataSource === 'local' ? 'ローカル' : '最新取得'}
+            {dataUpdatedAt && (
+              <> / 元データ更新: {new Date(dataUpdatedAt).toLocaleString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</>
+            )}
+            ）
           </p>
         </div>
 
@@ -186,6 +216,24 @@ export function SetupScreen({
           </button>
         </div>
       </header>
+
+      {wasUpdatedFromServer && !dismissUpdateBanner && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/40 px-4 py-3 text-sm">
+          <div className="flex items-center gap-2 text-emerald-200">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span className="font-bold">
+              元データの更新を検知し、最新データ（〜{yearRange.max}年）へ自動同期しました！
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissUpdateBanner(true)}
+            className="text-xs text-emerald-300/80 hover:text-emerald-200"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
 
       {topicBanner && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-950/30 px-4 py-3 text-sm">
@@ -389,7 +437,7 @@ export function SetupScreen({
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {ERA_PRESETS.map((p) => {
+                {eraPresets.map((p) => {
                   const active = filter.yearStart === p.start && filter.yearEnd === p.end;
                   return (
                     <button
@@ -413,11 +461,14 @@ export function SetupScreen({
                   <span className="w-14 shrink-0 font-semibold text-slate-400">開始年</span>
                   <input
                     type="number"
-                    min={1950}
-                    max={2026}
+                    min={yearRange.min}
+                    max={yearRange.max}
                     value={filter.yearStart}
                     onChange={(e) => {
-                      const val = Math.max(1950, Math.min(2026, Number(e.target.value) || 1950));
+                      const val = Math.max(
+                        yearRange.min,
+                        Math.min(yearRange.max, Number(e.target.value) || yearRange.min),
+                      );
                       updateFilter({
                         yearStart: val,
                         yearEnd: Math.max(val, filter.yearEnd),
@@ -427,8 +478,8 @@ export function SetupScreen({
                   />
                   <input
                     type="range"
-                    min={1950}
-                    max={2026}
+                    min={yearRange.min}
+                    max={yearRange.max}
                     value={filter.yearStart}
                     onChange={(e) => {
                       const val = Number(e.target.value);
@@ -445,11 +496,14 @@ export function SetupScreen({
                   <span className="w-14 shrink-0 font-semibold text-slate-400">終了年</span>
                   <input
                     type="number"
-                    min={1950}
-                    max={2026}
+                    min={yearRange.min}
+                    max={yearRange.max}
                     value={filter.yearEnd}
                     onChange={(e) => {
-                      const val = Math.max(1950, Math.min(2026, Number(e.target.value) || 2026));
+                      const val = Math.max(
+                        yearRange.min,
+                        Math.min(yearRange.max, Number(e.target.value) || yearRange.max),
+                      );
                       updateFilter({
                         yearEnd: val,
                         yearStart: Math.min(val, filter.yearStart),
@@ -459,8 +513,8 @@ export function SetupScreen({
                   />
                   <input
                     type="range"
-                    min={1950}
-                    max={2026}
+                    min={yearRange.min}
+                    max={yearRange.max}
                     value={filter.yearEnd}
                     onChange={(e) => {
                       const val = Number(e.target.value);
@@ -476,7 +530,7 @@ export function SetupScreen({
 
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <span className="mr-1 text-[11px] font-semibold text-slate-400">単一年度:</span>
-                {SINGLE_YEAR_SHORTCUTS.map((y) => (
+                {singleYearShortcuts.map((y) => (
                   <button
                     key={y}
                     type="button"
@@ -519,7 +573,7 @@ export function SetupScreen({
                           : 'border-slate-700 text-slate-400'
                       }`}
                     >
-                      厳密36球団名
+                      厳密{exactTeamOptions.length}球団名
                     </button>
                   </div>
                 </div>
@@ -584,7 +638,7 @@ export function SetupScreen({
                   </div>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
-                    {ALL_EXACT_TEAMS.map((t) => {
+                    {exactTeamOptions.map((t) => {
                       const selected = filter.selectedTeams.includes(t);
                       return (
                         <button

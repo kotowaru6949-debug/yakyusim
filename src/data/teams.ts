@@ -253,19 +253,34 @@ export interface EraPreset {
   end: number;
 }
 
-export const ERA_PRESETS: EraPreset[] = [
-  { id: 'all', label: 'オールタイム', start: 1950, end: 2026 },
-  { id: 'showa', label: '昭和 (50-88)', start: 1950, end: 1988 },
-  { id: 'heisei', label: '平成 (89-18)', start: 1989, end: 2018 },
-  { id: 'reiwa', label: '令和 (19-26)', start: 2019, end: 2026 },
-  { id: '80s', label: '80年代', start: 1980, end: 1989 },
-  { id: '90s', label: '90年代', start: 1990, end: 1999 },
-  { id: '00s', label: '00年代', start: 2000, end: 2009 },
-  { id: '10s', label: '10年代', start: 2010, end: 2019 },
-  { id: '20s', label: '20年代', start: 2020, end: 2026 },
-];
+export function getEraPresets(minYear: number, maxYear: number): EraPreset[] {
+  const shortYear = (y: number) => String(y).slice(-2);
+  const presets: EraPreset[] = [
+    { id: 'all', label: 'オールタイム', start: minYear, end: maxYear },
+    { id: 'showa', label: `昭和 (${shortYear(minYear)}-88)`, start: minYear, end: Math.min(1988, maxYear) },
+    { id: 'heisei', label: '平成 (89-18)', start: 1989, end: Math.min(2018, maxYear) },
+    { id: 'reiwa', label: `令和 (19-${shortYear(maxYear)})`, start: 2019, end: maxYear },
+    { id: '80s', label: '80年代', start: 1980, end: 1989 },
+    { id: '90s', label: '90年代', start: 1990, end: 1999 },
+    { id: '00s', label: '00年代', start: 2000, end: 2009 },
+    { id: '10s', label: '10年代', start: 2010, end: 2019 },
+  ];
+  for (let decade = 2020; decade <= maxYear; decade += 10) {
+    const end = Math.min(decade + 9, maxYear);
+    presets.push({
+      id: `${String(decade).slice(-2)}s`,
+      label: `${String(decade).slice(-2)}年代`,
+      start: decade,
+      end,
+    });
+  }
+  return presets.filter((p) => p.start <= maxYear && p.start <= p.end);
+}
 
-export const SINGLE_YEAR_SHORTCUTS = [2025, 2023, 2013, 2003, 1998, 1985, 1973] as const;
+export function getSingleYearShortcuts(maxYear: number): number[] {
+  const base = [maxYear, maxYear - 1, 2023, 2013, 2003, 1998, 1985, 1973];
+  return [...new Set(base)].filter((y) => y >= 1950 && y <= maxYear);
+}
 
 export const TEAM_ACCENT_COLORS = [
   '#10b981', // emerald
@@ -282,140 +297,147 @@ export interface RandomTopic {
   patch: Partial<PoolFilterConfig>;
 }
 
-const RANDOM_TOPICS: RandomTopic[] = [
-  {
-    title: '令和オールスター',
-    description: '2019〜2026年の両リーグ選手でガチンコ勝負',
-    patch: {
-      mode: 'shared',
-      yearStart: 2019,
-      yearEnd: 2026,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      selectedFranchises: [],
+function buildRandomTopics(minYear: number, maxYear: number): RandomTopic[] {
+  return [
+    {
+      title: '令和オールスター',
+      description: `2019〜${maxYear}年の両リーグ選手でガチンコ勝負`,
+      patch: {
+        mode: 'shared',
+        yearStart: 2019,
+        yearEnd: maxYear,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        selectedFranchises: [],
+      },
     },
-  },
-  {
-    title: '平成パ・リーグ最強決定戦',
-    description: '1989〜2018年のパ・リーグ系譜（近鉄込み）限定',
-    patch: {
-      mode: 'shared',
-      yearStart: 1989,
-      yearEnd: 2018,
-      leagues: ['パ'],
-      useLineages: true,
-      mergeKintetsu: true,
-      selectedFranchises: ['hawks', 'lions', 'marines', 'fighters', 'buffaloes', 'eagles'],
+    {
+      title: '平成パ・リーグ最強決定戦',
+      description: '1989〜2018年のパ・リーグ系譜（近鉄込み）限定',
+      patch: {
+        mode: 'shared',
+        yearStart: 1989,
+        yearEnd: 2018,
+        leagues: ['パ'],
+        useLineages: true,
+        mergeKintetsu: true,
+        selectedFranchises: ['hawks', 'lions', 'marines', 'fighters', 'buffaloes', 'eagles'],
+      },
     },
-  },
-  {
-    title: '90年代セ・リーグ熱闘編',
-    description: '1990〜1999年のセ・リーグ6球団限定ドラフト',
-    patch: {
-      mode: 'shared',
-      yearStart: 1990,
-      yearEnd: 1999,
-      leagues: ['セ'],
-      useLineages: true,
-      selectedFranchises: ['giants', 'tigers', 'dragons', 'carp', 'swallows', 'baystars'],
+    {
+      title: '90年代セ・リーグ熱闘編',
+      description: '1990〜1999年のセ・リーグ6球団限定ドラフト',
+      patch: {
+        mode: 'shared',
+        yearStart: 1990,
+        yearEnd: 1999,
+        leagues: ['セ'],
+        useLineages: true,
+        selectedFranchises: ['giants', 'tigers', 'dragons', 'carp', 'swallows', 'baystars'],
+      },
     },
-  },
-  {
-    title: '昭和レジェンド時代',
-    description: '1950〜1988年の伝説のOBたちで編成',
-    patch: {
-      mode: 'shared',
-      yearStart: 1950,
-      yearEnd: 1988,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      selectedFranchises: [],
+    {
+      title: '昭和レジェンド時代',
+      description: `${minYear}〜1988年の伝説のOBたちで編成`,
+      patch: {
+        mode: 'shared',
+        yearStart: minYear,
+        yearEnd: 1988,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        selectedFranchises: [],
+      },
     },
-  },
-  {
-    title: '2000年代ラビット世代',
-    description: '2000〜2009年の打高投低時代を生き抜け',
-    patch: {
-      mode: 'shared',
-      yearStart: 2000,
-      yearEnd: 2009,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      selectedFranchises: [],
+    {
+      title: '2000年代ラビット世代',
+      description: '2000〜2009年の打高投低時代を生き抜け',
+      patch: {
+        mode: 'shared',
+        yearStart: 2000,
+        yearEnd: 2009,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        selectedFranchises: [],
+      },
     },
-  },
-  {
-    title: '2023年シャッフルドラフト',
-    description: '2023年単一年度の現役選手のみで組むペナント',
-    patch: {
-      mode: 'shared',
-      yearStart: 2023,
-      yearEnd: 2023,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      selectedFranchises: [],
-      qualifiedOnly: false,
-      relaxedThresholds: true,
+    {
+      title: `${maxYear}年シャッフルドラフト`,
+      description: `${maxYear}年単一年度の最新選手のみで組むペナント`,
+      patch: {
+        mode: 'shared',
+        yearStart: maxYear,
+        yearEnd: maxYear,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        selectedFranchises: [],
+        qualifiedOnly: false,
+        relaxedThresholds: true,
+      },
     },
-  },
-  {
-    title: '関西・東海ライバル戦',
-    description: '阪神・中日・オリックス・近鉄の系譜限定',
-    patch: {
-      mode: 'shared',
-      yearStart: 1980,
-      yearEnd: 2026,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      mergeKintetsu: true,
-      selectedFranchises: ['tigers', 'dragons', 'buffaloes'],
+    {
+      title: '関西・東海ライバル戦',
+      description: '阪神・中日・オリックス・近鉄の系譜限定',
+      patch: {
+        mode: 'shared',
+        yearStart: 1980,
+        yearEnd: maxYear,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        mergeKintetsu: true,
+        selectedFranchises: ['tigers', 'dragons', 'buffaloes'],
+      },
     },
-  },
-  {
-    title: 'オールタイム球団対抗戦',
-    description: '各自が担当球団の歴代選手だけで戦う夢の対決',
-    patch: {
-      mode: 'per_team',
-      yearStart: 1950,
-      yearEnd: 2026,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      mergeKintetsu: true,
-      selectedFranchises: [],
+    {
+      title: 'オールタイム球団対抗戦',
+      description: '各自が担当球団の歴代選手だけで戦う夢の対決',
+      patch: {
+        mode: 'per_team',
+        yearStart: minYear,
+        yearEnd: maxYear,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        mergeKintetsu: true,
+        selectedFranchises: [],
+      },
     },
-  },
-  {
-    title: '1980年代黄金期ドラフト',
-    description: '1980〜1989年の西武・巨人・阪急らのスター競演',
-    patch: {
-      mode: 'shared',
-      yearStart: 1980,
-      yearEnd: 1989,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      selectedFranchises: [],
+    {
+      title: '1980年代黄金期ドラフト',
+      description: '1980〜1989年の西武・巨人・阪急らのスター競演',
+      patch: {
+        mode: 'shared',
+        yearStart: 1980,
+        yearEnd: 1989,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        selectedFranchises: [],
+      },
     },
-  },
-  {
-    title: '2010年代投手王国時代',
-    description: '2010〜2019年の統一球〜近代野球世代限定',
-    patch: {
-      mode: 'shared',
-      yearStart: 2010,
-      yearEnd: 2019,
-      leagues: ['セ', 'パ'],
-      useLineages: true,
-      selectedFranchises: [],
+    {
+      title: '2010年代投手王国時代',
+      description: '2010〜2019年の統一球〜近代野球世代限定',
+      patch: {
+        mode: 'shared',
+        yearStart: 2010,
+        yearEnd: 2019,
+        leagues: ['セ', 'パ'],
+        useLineages: true,
+        selectedFranchises: [],
+      },
     },
-  },
-];
+  ];
+}
 
-export function generateRandomTopic(excludeTitle?: string): RandomTopic {
+export function generateRandomTopic(
+  minYear = 1950,
+  maxYear = 2026,
+  excludeTitle?: string,
+): RandomTopic {
+  const topics = buildRandomTopics(minYear, maxYear);
   const candidates = excludeTitle
-    ? RANDOM_TOPICS.filter((t) => t.title !== excludeTitle)
-    : RANDOM_TOPICS;
+    ? topics.filter((t) => t.title !== excludeTitle)
+    : topics;
   const idx = Math.floor(Math.random() * candidates.length);
-  return candidates[idx] ?? RANDOM_TOPICS[0];
+  return candidates[idx] ?? topics[0];
 }
 
 export function formatFilterSummary(filter: PoolFilterConfig): string {
