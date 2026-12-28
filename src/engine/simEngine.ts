@@ -13,6 +13,7 @@ import type {
   PitcherCard,
   RosterSlotKey,
 } from '../types/player';
+import type { RankLetter } from '../types/raw';
 import {
   clamp,
   LG_BABIP,
@@ -125,6 +126,7 @@ export function createSeasonState(teams: TeamRoster[]): SeasonState {
         sb: 0,
         cs: 0,
         e: 0,
+        savedHits: 0,
         avg: 0,
         obp: 0,
         slg: 0,
@@ -186,29 +188,147 @@ export function createSeasonState(teams: TeamRoster[]): SeasonState {
   };
 }
 
-interface TeamDefenseMetrics {
-  babipMod: number;
-  errorRate: number;
-  fielders: BatterCard[];
+export interface FielderDefenseEntry {
+  slot: RosterSlotKey;
+  card: BatterCard;
+  defWeight: number;
+  errWeight: number;
 }
 
-function getTeamDefense(team: TeamRoster): TeamDefenseMetrics {
+export interface TeamDefenseMetrics {
+  weightedDef: number;
+  weightedField: number;
+  overallDefense: number;
+  defenseRank: RankLetter;
+  babipMod: number;
+  errorRate: number;
+  dpRate: number;
+  catcherSbMod: number;
+  catcherLeadMod: number;
+  ofArmMod: number;
+  catcher: BatterCard | null;
+  fielderEntries: FielderDefenseEntry[];
+}
+
+const POSITION_DEF_WEIGHTS: Record<string, { def: number; err: number }> = {
+  SS: { def: 1.55, err: 1.4 },
+  '2B': { def: 1.35, err: 1.2 },
+  C: { def: 1.2, err: 0.75 },
+  OF1: { def: 1.15, err: 0.65 },
+  OF2: { def: 1.15, err: 0.65 },
+  OF3: { def: 1.15, err: 0.65 },
+  '3B': { def: 1.0, err: 1.3 },
+  '1B': { def: 0.65, err: 1.0 },
+};
+
+export function scoreToRank(score: number): RankLetter {
+  if (score >= 90) return 'S';
+  if (score >= 80) return 'A';
+  if (score >= 70) return 'B';
+  if (score >= 60) return 'C';
+  if (score >= 50) return 'D';
+  if (score >= 40) return 'E';
+  if (score >= 20) return 'F';
+  return 'G';
+}
+
+export function evaluateTeamDefense(team: TeamRoster): TeamDefenseMetrics {
   const fieldSlots: RosterSlotKey[] = ['C', '1B', '2B', '3B', 'SS', 'OF1', 'OF2', 'OF3'];
-  const fielders = fieldSlots
-    .map((s) => team.slots[s])
-    .filter((c): c is BatterCard => Boolean(c && c.kind === 'batter'));
-  if (fielders.length === 0) {
-    return { babipMod: 0, errorRate: 0.012, fielders: [] };
+  const fielderEntries: FielderDefenseEntry[] = [];
+  for (const slot of fieldSlots) {
+    const c = team.slots[slot];
+    if (c && c.kind === 'batter') {
+      const w = POSITION_DEF_WEIGHTS[slot] ?? { def: 1.0, err: 1.0 };
+      fielderEntries.push({ slot, card: c, defWeight: w.def, errWeight: w.err });
+    }
   }
-  const avgDef =
-    fielders.reduce((sum, f) => sum + f.simProfile.defenseScore, 0) / fielders.length;
-  const avgField =
-    fielders.reduce((sum, f) => sum + f.simProfile.fieldingScore, 0) / fielders.length;
-  return {
-    babipMod: clamp(((55 - avgDef) / 45) * 0.018, -0.018, 0.018),
-    errorRate: clamp(0.014 - ((avgField - 50) / 50) * 0.007, 0.005, 0.024),
-    fielders,
+
+  if (fielderEntries.length === 0) {
+    return {
+      weightedDef: 55,
+      weightedField: 55,
+      overallDefense: 55,
+      defenseRank: 'D',
+      babipMod: 0,
+      errorRate: 0.015,
+      dpRate: 0.14,
+      catcherSbMod: 0,
+      catcherLeadMod: 0,
+      ofArmMod: 0,
+      catcher: null,
+      fielderEntries: [],
+    };
+  }
+
+  const totalDefW = fielderEntries.reduce((s, e) => s + e.defWeight, 0);
+  const weightedDef =
+    fielderEntries.reduce((s, e) => s + e.card.simProfile.defenseScore * e.defWeight, 0) /
+    totalDefW;
+  const weightedField =
+    fielderEntries.reduce((s, e) => s + e.card.simProfile.fieldingScore * e.defWeight, 0) /
+    totalDefW;
+  const overallDefense = Math.round(weightedDef * 0.68 + weightedField * 0.32);
+
+  // Infield defense (SS/2B heaviest for double plays)
+  const infieldWeights: Partial<Record<RosterSlotKey, number>> = {
+    SS: 1.6,
+    '2B': 1.4,
+    '3B': 0.9,
+    '1B': 0.6,
   };
+  const infieldEntries = fielderEntries.filter((e) => infieldWeights[e.slot]);
+  const infTotalW = infieldEntries.reduce((s, e) => s + (infieldWeights[e.slot] ?? 0), 0);
+  const infieldDef =
+    infTotalW > 0
+      ? infieldEntries.reduce(
+          (s, e) => s + e.card.simProfile.defenseScore * (infieldWeights[e.slot] ?? 0),
+          0,
+        ) / infTotalW
+      : weightedDef;
+
+  // Catcher framing/lead & steal suppression
+  const catcherCard = team.slots.C;
+  const catcher = catcherCard && catcherCard.kind === 'batter' ? catcherCard : null;
+  const catcherDef = catcher ? catcher.simProfile.defenseScore : 55;
+  const catcherField = catcher ? catcher.simProfile.fieldingScore : 55;
+
+  // Outfield arm (average defense score of OF1..OF3)
+  const ofEntries = fielderEntries.filter((e) => e.slot.startsWith('OF'));
+  const avgOfDef =
+    ofEntries.length > 0
+      ? ofEntries.reduce((s, e) => s + e.card.simProfile.defenseScore, 0) / ofEntries.length
+      : weightedDef;
+
+  return {
+    weightedDef,
+    weightedField,
+    overallDefense,
+    defenseRank: scoreToRank(overallDefense),
+    babipMod: clamp(((55 - weightedDef) / 40) * 0.03, -0.032, 0.032),
+    errorRate: clamp(0.015 - ((weightedField - 55) / 45) * 0.009, 0.004, 0.028),
+    dpRate: clamp(0.14 + ((infieldDef - 55) / 45) * 0.055, 0.09, 0.21),
+    catcherSbMod: clamp(((55 - catcherDef) / 45) * 0.16, -0.18, 0.15),
+    catcherLeadMod: clamp((((catcherDef + catcherField) / 2 - 55) / 45) * 0.009, -0.009, 0.009),
+    ofArmMod: clamp(((55 - avgOfDef) / 45) * 0.1, -0.11, 0.11),
+    catcher,
+    fielderEntries,
+  };
+}
+
+function pickWeightedFielder(
+  entries: FielderDefenseEntry[],
+  weightFn: (entry: FielderDefenseEntry) => number,
+  rng: () => number,
+): BatterCard | null {
+  if (entries.length === 0) return null;
+  const weights = entries.map((e) => Math.max(0.01, weightFn(e)));
+  const total = weights.reduce((s, w) => s + w, 0);
+  let r = rng() * total;
+  for (let i = 0; i < entries.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return entries[i].card;
+  }
+  return entries[entries.length - 1].card;
 }
 
 function finalizeRates(state: SeasonState) {
@@ -258,8 +378,8 @@ function simulateSingleGame(
     .map((s) => homeTeam.slots[s])
     .filter((c): c is BatterCard => Boolean(c && c.kind === 'batter'));
 
-  const awayDef = getTeamDefense(awayTeam);
-  const homeDef = getTeamDefense(homeTeam);
+  const awayDef = evaluateTeamDefense(awayTeam);
+  const homeDef = evaluateTeamDefense(homeTeam);
 
   const pickStarter = (team: TeamRoster): PitcherCard => {
     const idx = state.rotationIndex[team.teamId] % Math.max(1, team.rotationOrder.length);
@@ -334,6 +454,7 @@ function simulateSingleGame(
 
   let walkOffPlayer: string | null = null;
   let walkOffType: string | null = null;
+  const finePlayHighlights: string[] = [];
 
   const chooseReliever = (
     team: TeamRoster,
@@ -447,6 +568,9 @@ function simulateSingleGame(
       pitchingScore: homeScore,
       maybeChangePitcher,
       rng,
+      onFinePlay: (msg) => {
+        if (finePlayHighlights.length < 1) finePlayHighlights.push(msg);
+      },
       onRunScored: (isWalkOff) => {
         void isWalkOff;
       },
@@ -500,6 +624,9 @@ function simulateSingleGame(
       pitchingScore: awayScore,
       maybeChangePitcher,
       rng,
+      onFinePlay: (msg) => {
+        if (finePlayHighlights.length < 1) finePlayHighlights.push(msg);
+      },
       onRunScored: () => {},
     });
     homeBatIdx = botResult.nextBatIdx;
@@ -627,6 +754,8 @@ function simulateSingleGame(
     highlights.push(`【大勝】${winner} 打線が大爆発（${awayScore}-${homeScore}）`);
   } else if (awayLine.length >= 11) {
     highlights.push(`【延長戦】${awayLine.length}回の熱闘 ${awayTeam.teamName} ${awayScore}-${homeScore} ${homeTeam.teamName}`);
+  } else if (finePlayHighlights.length > 0 && Math.abs(homeScore - awayScore) <= 2) {
+    highlights.push(finePlayHighlights[0]);
   }
 
   return {
@@ -674,6 +803,7 @@ interface HalfInningArgs {
     isStartOfInning: boolean,
   ) => PitcherAppearance;
   rng: () => number;
+  onFinePlay: (msg: string) => void;
   onRunScored: (isWalkOff: boolean) => void;
 }
 
@@ -728,17 +858,25 @@ function playHalfInning(args: HalfInningArgs): {
     const bStat = state.batterStats[batter.id];
     const pStat = state.pitcherStats[app.card.id];
 
-    // Stolen base check if runner on 1B and 2B empty
+    // Stolen base check if runner on 1B and 2B empty (catcher defense suppresses success rate)
     if (bases[0] && !bases[1] && outs < 2) {
       const rStat = state.batterStats[bases[0].batterId];
       const runnerCard = lineup.find((c) => c.id === bases[0]!.batterId);
       if (runnerCard && rng() < runnerCard.simProfile.sbAttemptRate) {
-        if (rng() < runnerCard.simProfile.sbSuccessRate) {
+        const adjSbSuccess = clamp(
+          runnerCard.simProfile.sbSuccessRate + defense.catcherSbMod,
+          0.3,
+          0.94,
+        );
+        if (rng() < adjSbSuccess) {
           rStat.sb++;
           bases[1] = bases[0];
           bases[0] = null;
         } else {
           rStat.cs++;
+          if (defense.catcher && state.batterStats[defense.catcher.id]) {
+            state.batterStats[defense.catcher.id].savedHits++;
+          }
           bases[0] = null;
           outs++;
           app.outs++;
@@ -748,7 +886,7 @@ function playHalfInning(args: HalfInningArgs): {
       }
     }
 
-    // Plate appearance Log5 probabilities
+    // Plate appearance Log5 probabilities (+ catcher framing/lead modifier)
     const bp = batter.simProfile;
     const pp = app.card.simProfile;
     const clutchEdge =
@@ -756,14 +894,19 @@ function playHalfInning(args: HalfInningArgs): {
         ? pp.clutchBonus
         : 0;
 
-    const pK = clamp(log5(bp.kRate, pp.kRate, LG_K_RATE) + clutchEdge, 0.03, 0.52);
-    const pBB = clamp(log5(bp.bbRate, pp.bbRate, LG_BB_RATE) - clutchEdge * 0.5, 0.01, 0.30);
-    const pHR = clamp(log5(bp.hrRate, pp.hrRate, LG_HR_RATE) - clutchEdge * 0.3, 0.002, 0.14);
-    const pBABIP = clamp(
-      log5(bp.babipRate, pp.babipRate, LG_BABIP) + defense.babipMod,
-      0.19,
-      0.40,
+    const pK = clamp(
+      log5(bp.kRate, pp.kRate, LG_K_RATE) + clutchEdge + defense.catcherLeadMod,
+      0.03,
+      0.52,
     );
+    const pBB = clamp(
+      log5(bp.bbRate, pp.bbRate, LG_BB_RATE) - clutchEdge * 0.5 - defense.catcherLeadMod * 0.6,
+      0.01,
+      0.3,
+    );
+    const pHR = clamp(log5(bp.hrRate, pp.hrRate, LG_HR_RATE) - clutchEdge * 0.3, 0.002, 0.14);
+    const baseBABIP = clamp(log5(bp.babipRate, pp.babipRate, LG_BABIP), 0.19, 0.42);
+    const pBABIP = clamp(baseBABIP + defense.babipMod, 0.17, 0.43);
 
     bStat.pa++;
     const roll = rng();
@@ -860,7 +1003,11 @@ function playHalfInning(args: HalfInningArgs): {
           }
           if (bases[0]) {
             const firstRunnerCard = lineup.find((c) => c.id === bases[0]!.batterId);
-            const scoreChance = 0.42 + ((firstRunnerCard?.simProfile.speedScore ?? 50) - 50) * 0.005;
+            const scoreChance = clamp(
+              0.42 + ((firstRunnerCard?.simProfile.speedScore ?? 50) - 50) * 0.005 + defense.ofArmMod,
+              0.18,
+              0.78,
+            );
             if (rng() < scoreChance) {
               creditRun(bases[0]);
               bStat.rbi++;
@@ -879,7 +1026,11 @@ function playHalfInning(args: HalfInningArgs): {
           }
           if (bases[1]) {
             const secondRunnerCard = lineup.find((c) => c.id === bases[1]!.batterId);
-            const scoreChance = 0.56 + ((secondRunnerCard?.simProfile.speedScore ?? 50) - 50) * 0.005;
+            const scoreChance = clamp(
+              0.56 + ((secondRunnerCard?.simProfile.speedScore ?? 50) - 50) * 0.005 + defense.ofArmMod,
+              0.28,
+              0.88,
+            );
             if (rng() < scoreChance) {
               creditRun(bases[1]);
               bStat.rbi++;
@@ -890,7 +1041,11 @@ function playHalfInning(args: HalfInningArgs): {
           }
           if (bases[0]) {
             const firstRunnerCard = lineup.find((c) => c.id === bases[0]!.batterId);
-            const advChance = 0.25 + ((firstRunnerCard?.simProfile.speedScore ?? 50) - 50) * 0.004;
+            const advChance = clamp(
+              0.25 + ((firstRunnerCard?.simProfile.speedScore ?? 50) - 50) * 0.004 + defense.ofArmMod,
+              0.08,
+              0.6,
+            );
             if (!bases[2] && rng() < advChance) {
               bases[2] = bases[0];
             } else {
@@ -900,12 +1055,38 @@ function playHalfInning(args: HalfInningArgs): {
           }
           bases[0] = runner;
         }
+      } else if (bipRoll < baseBABIP) {
+        // Hit robbed by superior team defense -> Fine Play!
+        const savior = pickWeightedFielder(
+          defense.fielderEntries,
+          (e) => e.defWeight * Math.max(8, e.card.simProfile.defenseScore - 30),
+          rng,
+        );
+        if (savior && state.batterStats[savior.id]) {
+          state.batterStats[savior.id].savedHits++;
+          if (
+            inning >= 7 &&
+            (bases[1] || bases[2]) &&
+            Math.abs(args.pitchingScore - args.battingScore) <= 2 &&
+            rng() < 0.08
+          ) {
+            args.onFinePlay(
+              `【好守】${pitchTeam.teamName} ${savior.name} が${inning}回のピンチで安打を奪うファインプレー！`,
+            );
+          }
+        }
+        outs++;
+        app.outs++;
+        pStat.outs++;
       } else if (rng() < defense.errorRate) {
-        // Fielding error -> batter reaches 1B safely, run becomes unearned if 2 outs
-        if (defense.fielders.length > 0) {
-          const fielder =
-            defense.fielders[Math.floor(rng() * defense.fielders.length)];
-          state.batterStats[fielder.id].e++;
+        // Weighted individual error attribution (low fielding players commit more errors)
+        const errFielder = pickWeightedFielder(
+          defense.fielderEntries,
+          (e) => e.errWeight * Math.pow(Math.max(5, 105 - e.card.simProfile.fieldingScore), 1.4),
+          rng,
+        );
+        if (errFielder && state.batterStats[errFielder.id]) {
+          state.batterStats[errFielder.id].e++;
         }
         if (outs === 2) inningUnearned = true;
         if (bases[2]) {
@@ -925,7 +1106,7 @@ function playHalfInning(args: HalfInningArgs): {
           isEarned: false,
         };
       } else {
-        // Out (small chance of sacrifice fly or double play)
+        // Out (small chance of sacrifice fly or infield-defense-driven double play)
         outs++;
         app.outs++;
         pStat.outs++;
@@ -933,7 +1114,7 @@ function playHalfInning(args: HalfInningArgs): {
           creditRun(bases[2]);
           bStat.rbi++;
           bases[2] = null;
-        } else if (outs < 3 && bases[0] && rng() < 0.14) {
+        } else if (outs < 3 && bases[0] && rng() < defense.dpRate) {
           // Double play
           bases[0] = null;
           outs++;
@@ -1041,8 +1222,11 @@ export function getStandings(state: SeasonState): TeamStanding[] {
     const h = teamBatters.reduce((s, b) => s + b.h, 0);
     const hr = teamBatters.reduce((s, b) => s + b.hr, 0);
     const sb = teamBatters.reduce((s, b) => s + b.sb, 0);
+    const errors = teamBatters.reduce((s, b) => s + b.e, 0);
+    const savedHits = teamBatters.reduce((s, b) => s + b.savedHits, 0);
     const er = teamPitchers.reduce((s, p) => s + p.er, 0);
     const outs = teamPitchers.reduce((s, p) => s + p.outs, 0);
+    const defMetrics = evaluateTeamDefense(team);
 
     return {
       teamId: team.teamId,
@@ -1062,6 +1246,10 @@ export function getStandings(state: SeasonState): TeamStanding[] {
       sb,
       avg: ab > 0 ? h / ab : 0,
       era: outs > 0 ? (er * 27) / outs : 0,
+      defenseScore: defMetrics.overallDefense,
+      defenseRank: defMetrics.defenseRank,
+      errors,
+      savedHits,
       last10: rec.last10,
     };
   });
@@ -1299,5 +1487,67 @@ export function getBestNine(state: SeasonState): {
         .sort((a, b) => score(b) - score(a))
         .slice(0, 1),
     ),
+  ];
+}
+
+export function getGoldenGloves(state: SeasonState): {
+  posLabel: string;
+  stats: BatterSeasonStats;
+  defenseScore: number;
+  fieldingScore: number;
+}[] {
+  const slotToPos: { slot: RosterSlotKey; posLabel: string }[] = [
+    { slot: 'C', posLabel: '捕手' },
+    { slot: '1B', posLabel: '一塁' },
+    { slot: '2B', posLabel: '二塁' },
+    { slot: '3B', posLabel: '三塁' },
+    { slot: 'SS', posLabel: '遊撃' },
+    { slot: 'OF1', posLabel: '外野' },
+    { slot: 'OF2', posLabel: '外野' },
+    { slot: 'OF3', posLabel: '外野' },
+  ];
+
+  type Candidate = {
+    posLabel: string;
+    stats: BatterSeasonStats;
+    defenseScore: number;
+    fieldingScore: number;
+    score: number;
+  };
+
+  const candidatesByPos = new Map<string, Candidate[]>();
+  for (const team of state.teams) {
+    for (const { slot, posLabel } of slotToPos) {
+      const card = team.slots[slot];
+      if (!card || card.kind !== 'batter') continue;
+      const stats = state.batterStats[card.id];
+      if (!stats) continue;
+      const defenseScore = card.simProfile.defenseScore;
+      const fieldingScore = card.simProfile.fieldingScore;
+      const score = stats.savedHits * 2.5 + defenseScore * 0.8 + fieldingScore * 0.4 - stats.e * 1.8;
+      const list = candidatesByPos.get(posLabel) ?? [];
+      list.push({ posLabel, stats, defenseScore, fieldingScore, score });
+      candidatesByPos.set(posLabel, list);
+    }
+  }
+
+  const pick = (posLabel: string, count = 1) => {
+    const list = candidatesByPos.get(posLabel) ?? [];
+    list.sort((a, b) => b.score - a.score);
+    return list.slice(0, count).map(({ posLabel: p, stats, defenseScore, fieldingScore }) => ({
+      posLabel: p,
+      stats,
+      defenseScore,
+      fieldingScore,
+    }));
+  };
+
+  return [
+    ...pick('捕手', 1),
+    ...pick('一塁', 1),
+    ...pick('二塁', 1),
+    ...pick('三塁', 1),
+    ...pick('遊撃', 1),
+    ...pick('外野', 3),
   ];
 }

@@ -141,11 +141,13 @@ export function PlayerCardModal({
                       信頼度重み {Math.round(card.simProfile.regressionWeight * 100)}%
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 tabular-nums">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 tabular-nums">
                     <div>実打席: {card.raw.pa} PA</div>
                     <div>補正OPS+: {card.simProfile.adjOpsPlus.toFixed(1)}</div>
                     <div>三振率: {(card.simProfile.kRate * 100).toFixed(1)}%</div>
                     <div>四球率: {(card.simProfile.bbRate * 100).toFixed(1)}%</div>
+                    <div>守備率(FPCT): {card.raw.fpct.toFixed(3)}</div>
+                    <div>守備範囲(RRF): {card.raw.rrf.toFixed(1)}</div>
                   </div>
                 </div>
               </>

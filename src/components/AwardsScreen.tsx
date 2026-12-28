@@ -1,8 +1,9 @@
 import { useMemo } from 'react';
-import { Award, RotateCcw, Settings, Sparkles, Trophy } from 'lucide-react';
+import { Award, RotateCcw, Settings, Shield, Sparkles, Trophy } from 'lucide-react';
 import type { SeasonState } from '../types/game';
 import {
   getBestNine,
+  getGoldenGloves,
   getLeaderboards,
   getStandings,
   pickSeasonMvp,
@@ -28,6 +29,7 @@ export function AwardsScreen({
   const leaders = useMemo(() => getLeaderboards(season), [season]);
   const mvp = useMemo(() => pickSeasonMvp(season), [season]);
   const bestNine = useMemo(() => getBestNine(season), [season]);
+  const goldenGloves = useMemo(() => getGoldenGloves(season), [season]);
   const champ = standings[0];
 
   const titles = [
@@ -169,6 +171,39 @@ export function AwardsScreen({
           </div>
         </section>
       </div>
+
+      {/* Golden Gloves */}
+      <section className="rounded-2xl border border-emerald-500/30 bg-slate-900/85 p-5">
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-emerald-300">
+          <Shield className="h-4 w-4" />
+          ゴールデングラブ賞（好守・守備力・捕球・失策から選出）
+        </h2>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {goldenGloves.map((g, i) => (
+            <div
+              key={`${g.posLabel}_${g.stats.cardId}_${i}`}
+              className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-emerald-300">{g.posLabel}</span>
+                <span className="text-[10px] tabular-nums text-slate-400">
+                  守{Math.round(g.defenseScore)} / 捕{Math.round(g.fieldingScore)}
+                </span>
+              </div>
+              <div className="mt-1 font-bold text-white">
+                {g.stats.playerName}
+                <span className="ml-1 text-[10px] font-normal text-slate-400">
+                  ({g.stats.year} / {g.stats.teamName})
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-3 text-[10px] tabular-nums">
+                <span className="font-bold text-teal-300">好守 {g.stats.savedHits}</span>
+                <span className="text-rose-300/80">失策 {g.stats.e}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

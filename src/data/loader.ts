@@ -213,12 +213,16 @@ export function normalizeDataset(
     const primaryPos: BatterPos =
       raw.primary_pos === '投' ? '指' : raw.primary_pos;
     const simProfile = buildBatterSimProfile(raw);
+    const defPosBonus =
+      primaryPos === '捕' || primaryPos === '遊' || primaryPos === '二' ? 1.25 : 1.0;
     const overallScore =
       simProfile.adjOpsPlus * 0.62 +
       raw.meet * 0.28 +
       raw.power * 0.24 +
       raw.speed * 0.14 +
-      (primaryPos === '指' ? 0 : raw.defense * 0.18 + raw.fielding * 0.08);
+      (primaryPos === '指'
+        ? 0
+        : (raw.defense * 0.24 + raw.fielding * 0.12) * defPosBonus);
     batters.push({
       kind: 'batter',
       id: `B_${raw.player_url}_${raw.year}_${raw.team}`,

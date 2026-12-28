@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, Play, Sparkles, Wand2 } from 'lucide-react';
+import { ArrowDown, ArrowLeftRight, ArrowUp, Play, Shield, Sparkles, Wand2 } from 'lucide-react';
 import type { TeamRoster } from '../types/game';
 import { SLOT_LABEL, type BatterCard, type PitcherCard, type RosterSlotKey } from '../types/player';
 import { autoBuildLineup } from '../engine/cpuAi';
+import { evaluateTeamDefense } from '../engine/simEngine';
 import { PosBadge, RankBadge, formatAvg } from './ui/RankBadge';
 
 interface LineupScreenProps {
@@ -71,6 +72,25 @@ export function LineupScreen({
       bullpenOrder: nextBullpen,
     });
   };
+
+  const dhCard = roster.slots.DH as BatterCard | undefined;
+  const swapWithDh = (fieldSlot: RosterSlotKey) => {
+    const fieldCard = roster.slots[fieldSlot];
+    if (!fieldCard || !dhCard || fieldSlot === 'DH') return;
+    onUpdateRoster({
+      ...roster,
+      slots: {
+        ...roster.slots,
+        [fieldSlot]: dhCard,
+        DH: fieldCard,
+      },
+      battingOrder: roster.battingOrder.map((s) =>
+        s === fieldSlot ? 'DH' : s === 'DH' ? fieldSlot : s,
+      ),
+    });
+  };
+
+  const teamDef = evaluateTeamDefense(roster);
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
@@ -143,6 +163,50 @@ export function LineupScreen({
         </button>
       </div>
 
+      {/* Team Defense Summary Banner */}
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-emerald-500/30 bg-gradient-to-r from-emerald-950/40 via-slate-900 to-sky-950/30 p-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+            <Shield className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-[11px] font-bold tracking-wider text-emerald-300">
+              チーム守備力サマリー（ポジション重み付き）
+            </div>
+            <div className="mt-0.5 flex items-center gap-2">
+              <RankBadge rank={teamDef.defenseRank} value={teamDef.overallDefense} />
+              <span className="text-xs text-slate-400">
+                守備 {teamDef.weightedDef.toFixed(1)} / 捕球 {teamDef.weightedField.toFixed(1)}
+              </span>
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-3 text-xs tabular-nums">
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5">
+            <span className="block text-[10px] text-slate-400">BABIP抑止</span>
+            <span className={`font-black ${teamDef.babipMod <= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+              {teamDef.babipMod > 0 ? `+${teamDef.babipMod.toFixed(3)}` : teamDef.babipMod.toFixed(3)}
+            </span>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5">
+            <span className="block text-[10px] text-slate-400">併殺率</span>
+            <span className="font-black text-sky-300">{(teamDef.dpRate * 100).toFixed(1)}%</span>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5">
+            <span className="block text-[10px] text-slate-400">捕手盗塁阻止</span>
+            <span className={`font-black ${teamDef.catcherSbMod <= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+              {teamDef.catcherSbMod <= 0
+                ? `+${Math.round(-teamDef.catcherSbMod * 100)}%`
+                : `-${Math.round(teamDef.catcherSbMod * 100)}%`}
+            </span>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5">
+            <span className="block text-[10px] text-slate-400">推定失策率</span>
+            <span className="font-black text-amber-300">{(teamDef.errorRate * 100).toFixed(2)}%</span>
+          </div>
+        </div>
+      </section>
+
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Batting Order */}
         <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 lg:col-span-6">
@@ -171,14 +235,27 @@ export function LineupScreen({
                         {card.year} {card.team}
                       </span>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] tabular-nums text-slate-400">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums text-slate-400">
                       <span className="font-bold text-amber-300">
                         OPS+ {card.raw.ops_plus.toFixed(1)}
                       </span>
                       <span>{formatAvg(card.raw.avg)} / {card.raw.hr}HR</span>
                       <RankBadge compact label="走" rank={card.raw.speed_rank} value={card.raw.speed} />
+                      <RankBadge compact label="守" rank={card.raw.defense_rank} value={card.raw.defense} />
+                      <RankBadge compact label="捕" rank={card.raw.fielding_rank} value={card.raw.fielding} />
                     </div>
                   </div>
+                  {slot !== 'DH' && dhCard && dhCard.primaryPos === card.primaryPos && (
+                    <button
+                      type="button"
+                      onClick={() => swapWithDh(slot)}
+                      title="同じポジションのDHと守備を入れ替え"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2 py-1 text-[10px] font-bold text-violet-300 transition hover:bg-violet-500/25"
+                    >
+                      <ArrowLeftRight className="h-3 w-3" />
+                      DH入替
+                    </button>
+                  )}
                   <div className="flex flex-col gap-0.5">
                     <button
                       type="button"

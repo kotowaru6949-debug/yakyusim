@@ -21,7 +21,7 @@ import { PosBadge, RankBadge, TierBadge, formatAvg } from './ui/RankBadge';
 import { PlayerCardModal } from './ui/PlayerCardModal';
 
 type PosFilter = 'ALL' | 'BAT' | 'PIT' | '捕' | '一' | '二' | '三' | '遊' | '外' | 'SP' | 'RP' | 'CL';
-type SortKey = 'overall' | 'ops_plus' | 'fip_minus' | 'k_bb_pct_plus' | 'year';
+type SortKey = 'overall' | 'ops_plus' | 'defense' | 'fip_minus' | 'k_bb_pct_plus' | 'year';
 
 interface DraftScreenProps {
   draft: DraftState;
@@ -121,6 +121,11 @@ export function DraftScreen({
       if (sortKey === 'ops_plus') {
         const av = a.kind === 'batter' ? a.raw.ops_plus : -999;
         const bv = b.kind === 'batter' ? b.raw.ops_plus : -999;
+        return factor * (av - bv);
+      }
+      if (sortKey === 'defense') {
+        const av = a.kind === 'batter' ? a.raw.defense * 0.7 + a.raw.fielding * 0.3 : -999;
+        const bv = b.kind === 'batter' ? b.raw.defense * 0.7 + b.raw.fielding * 0.3 : -999;
         return factor * (av - bv);
       }
       if (sortKey === 'fip_minus') {
@@ -497,6 +502,7 @@ export function DraftScreen({
                         <SortableTh label="年度" col="year" sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} />
                         <SortableTh label="総合" col="overall" sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} />
                         <SortableTh label="OPS+" col="ops_plus" sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} />
+                        <SortableTh label="守備" col="defense" sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} />
                         <SortableTh label="FIP-" col="fip_minus" sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} />
                         <SortableTh label="K-BB%+" col="k_bb_pct_plus" sortKey={sortKey} sortAsc={sortAsc} onSort={handleSort} />
                         <th scope="col" className="border-b border-slate-800 px-2 py-2.5">パワプロ査定 / 成績</th>
@@ -548,6 +554,13 @@ export function DraftScreen({
                             <td className="px-2 py-2 tabular-nums font-bold text-amber-300">
                               {card.kind === 'batter' ? card.raw.ops_plus.toFixed(1) : '-'}
                             </td>
+                            <td className="px-2 py-2 tabular-nums">
+                              {card.kind === 'batter' ? (
+                                <RankBadge compact rank={card.raw.defense_rank} value={card.raw.defense} />
+                              ) : (
+                                '-'
+                              )}
+                            </td>
                             <td className="px-2 py-2 tabular-nums font-bold text-sky-300">
                               {card.kind === 'pitcher' ? card.raw.fip_minus.toFixed(1) : '-'}
                             </td>
@@ -560,6 +573,7 @@ export function DraftScreen({
                                   <RankBadge compact label="ミ" rank={card.raw.meet_rank} value={card.raw.meet} />
                                   <RankBadge compact label="パ" rank={card.raw.power_rank} value={card.raw.power} />
                                   <RankBadge compact label="走" rank={card.raw.speed_rank} value={card.raw.speed} />
+                                  <RankBadge compact label="捕" rank={card.raw.fielding_rank} value={card.raw.fielding} />
                                   <span className="text-[10px] tabular-nums text-slate-400">
                                     {formatAvg(card.raw.avg)} {card.raw.hr}HR
                                   </span>
@@ -590,7 +604,7 @@ export function DraftScreen({
                       })}
                       {filteredCandidates.length === 0 && (
                         <tr>
-                          <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
+                          <td colSpan={10} className="px-4 py-10 text-center text-slate-400">
                             条件に一致する候補選手がいません。「指名可能のみ」を解除するか検索条件を調整してください。
                           </td>
                         </tr>

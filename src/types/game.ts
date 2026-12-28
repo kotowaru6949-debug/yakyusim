@@ -1,4 +1,4 @@
-import type { League } from './raw';
+import type { League, RankLetter } from './raw';
 import type { PlayerCard, RosterSlotKey } from './player';
 
 export type RestrictionMode = 'shared' | 'per_team';
@@ -133,6 +133,7 @@ export interface BatterSeasonStats {
   sb: number;
   cs: number;
   e: number;
+  savedHits: number;
   avg: number;
   obp: number;
   slg: number;
@@ -184,6 +185,10 @@ export interface TeamStanding {
   sb: number;
   avg: number;
   era: number;
+  defenseScore: number;
+  defenseRank: RankLetter;
+  errors: number;
+  savedHits: number;
   last10: ('W' | 'L' | 'T')[];
 }
 

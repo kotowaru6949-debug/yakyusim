@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { SeasonState, TitleEntry } from '../types/game';
 import { getLeaderboards, getStandings } from '../engine/simEngine';
-import { PosBadge, formatAvg, formatIp } from './ui/RankBadge';
+import { PosBadge, RankBadge, formatAvg, formatIp } from './ui/RankBadge';
 
 interface SeasonScreenProps {
   season: SeasonState;
@@ -186,6 +186,8 @@ export function SeasonScreen({
                     <th scope="col" className="border-b border-slate-800 px-2 py-3 text-right">失点</th>
                     <th scope="col" className="border-b border-slate-800 px-2 py-3 text-right">打率</th>
                     <th scope="col" className="border-b border-slate-800 px-2 py-3 text-right">防率</th>
+                    <th scope="col" className="border-b border-slate-800 px-2 py-3 text-center">守備</th>
+                    <th scope="col" className="border-b border-slate-800 px-2 py-3 text-right">失策</th>
                     <th scope="col" className="border-b border-slate-800 px-3 py-3 text-center">直近</th>
                   </tr>
                 </thead>
@@ -236,6 +238,10 @@ export function SeasonScreen({
                       <td className="px-2 py-3 text-right text-slate-300">{row.ra}</td>
                       <td className="px-2 py-3 text-right text-amber-300">{formatAvg(row.avg)}</td>
                       <td className="px-2 py-3 text-right text-sky-300">{row.era.toFixed(2)}</td>
+                      <td className="px-2 py-3 text-center">
+                        <RankBadge compact rank={row.defenseRank} value={row.defenseScore} />
+                      </td>
+                      <td className="px-2 py-3 text-right text-rose-300/80">{row.errors}</td>
                       <td className="px-3 py-3">
                         <div className="flex justify-center gap-0.5">
                           {row.last10.slice(-5).map((res, i) => (
@@ -368,6 +374,7 @@ export function SeasonScreen({
                     <th scope="col" className="border-b border-slate-800 px-2 py-2.5 text-right">盗塁</th>
                     <th scope="col" className="border-b border-slate-800 px-2 py-2.5 text-right">四球</th>
                     <th scope="col" className="border-b border-slate-800 px-2 py-2.5 text-right">三振</th>
+                    <th scope="col" className="border-b border-slate-800 px-2 py-2.5 text-right">好守</th>
                     <th scope="col" className="border-b border-slate-800 px-2 py-2.5 text-right">失策</th>
                     <th scope="col" className="border-b border-slate-800 px-3 py-2.5 text-right">OPS</th>
                   </tr>
@@ -390,6 +397,7 @@ export function SeasonScreen({
                       <td className="px-2 py-2 text-right text-emerald-300">{b.sb}</td>
                       <td className="px-2 py-2 text-right text-slate-400">{b.bb}</td>
                       <td className="px-2 py-2 text-right text-slate-400">{b.so}</td>
+                      <td className="px-2 py-2 text-right font-bold text-teal-300">{b.savedHits}</td>
                       <td className="px-2 py-2 text-right text-rose-300/80">{b.e}</td>
                       <td className="px-3 py-2 text-right font-black text-emerald-300">{b.ops.toFixed(3)}</td>
                     </tr>
