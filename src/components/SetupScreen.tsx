@@ -155,7 +155,7 @@ export function SetupScreen({
     const next = exists
       ? filter.selectedFranchises.filter((x) => x !== id)
       : [...filter.selectedFranchises, id];
-    updateFilter({ selectedFranchises: next });
+    updateFilter({ selectedFranchises: next, leagues: ['セ', 'パ'] });
   };
 
   const toggleExactTeam = (teamName: string) => {
@@ -163,7 +163,7 @@ export function SetupScreen({
     const next = exists
       ? filter.selectedTeams.filter((x) => x !== teamName)
       : [...filter.selectedTeams, teamName];
-    updateFilter({ selectedTeams: next });
+    updateFilter({ selectedTeams: next, leagues: ['セ', 'パ'] });
   };
 
   const handleRandomTopic = () => {
@@ -571,9 +571,32 @@ export function SetupScreen({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-300">球団・地域縛り（未選択 = 全対象）</span>
                   <div className="flex items-center gap-2">
+                    {(filter.selectedFranchises.length > 0 ||
+                      filter.selectedTeams.length > 0 ||
+                      filter.leagues.length === 1) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateFilter({
+                            leagues: ['セ', 'パ'],
+                            selectedFranchises: [],
+                            selectedTeams: [],
+                          })
+                        }
+                        className="rounded-md border border-slate-700 px-2 py-0.5 text-[11px] font-bold text-slate-400 hover:border-slate-500 hover:text-white"
+                      >
+                        選択クリア
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => updateFilter({ useLineages: true, selectedTeams: [] })}
+                      onClick={() =>
+                        updateFilter({
+                          useLineages: true,
+                          selectedTeams: [],
+                          leagues: ['セ', 'パ'],
+                        })
+                      }
                       className={`rounded-md border px-2.5 py-0.5 text-[11px] font-bold ${
                         filter.useLineages
                           ? 'border-sky-400 bg-sky-500/20 text-sky-300'
@@ -584,7 +607,13 @@ export function SetupScreen({
                     </button>
                     <button
                       type="button"
-                      onClick={() => updateFilter({ useLineages: false, selectedFranchises: [] })}
+                      onClick={() =>
+                        updateFilter({
+                          useLineages: false,
+                          selectedFranchises: [],
+                          leagues: ['セ', 'パ'],
+                        })
+                      }
                       className={`rounded-md border px-2.5 py-0.5 text-[11px] font-bold ${
                         !filter.useLineages
                           ? 'border-sky-400 bg-sky-500/20 text-sky-300'

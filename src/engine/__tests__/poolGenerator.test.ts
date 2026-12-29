@@ -4,6 +4,7 @@ import { normalizeDataset } from '../../data/loader';
 import { getEraPresets, getSingleYearShortcuts } from '../../data/teams';
 import {
   evaluatePoolAvailability,
+  filterCardsByRules,
   generateDraftPools,
 } from '../poolGenerator';
 import type { GameConfig, TeamSetup } from '../../types/game';
@@ -266,5 +267,45 @@ describe('poolGenerator', () => {
     const shortcuts = getSingleYearShortcuts(2027);
     expect(shortcuts[0]).toBe(2027);
     expect(shortcuts).toContain(2026);
+  });
+
+  it('ignores stale league filter when explicit team/franchise like 広島 is selected', () => {
+    const batters = [makeRawBatter(1, '広島', 'セ', 2023, '外', 130)];
+    const pitchers = [makeRawPitcher(1, '広島', 'セ', 2023, 'SP', 85)];
+    const ds = normalizeDataset(batters, pitchers, 'local');
+
+    const byLineage = filterCardsByRules(ds.allCards, {
+      mode: 'shared',
+      yearStart: 1950,
+      yearEnd: 2026,
+      leagues: ['パ'], // stale Pa-League filter from previous preset/topic
+      useLineages: true,
+      mergeKintetsu: false,
+      selectedFranchises: ['carp'],
+      selectedTeams: [],
+      qualifiedOnly: false,
+      relaxedThresholds: false,
+      noDuplicatePlayer: true,
+      perTeamPoolSize: 38,
+      sharedPoolMultiplier: 26,
+    });
+    expect(byLineage.length).toBe(2);
+
+    const byExact = filterCardsByRules(ds.allCards, {
+      mode: 'shared',
+      yearStart: 1950,
+      yearEnd: 2026,
+      leagues: ['パ'],
+      useLineages: false,
+      mergeKintetsu: false,
+      selectedFranchises: [],
+      selectedTeams: ['広島'],
+      qualifiedOnly: false,
+      relaxedThresholds: false,
+      noDuplicatePlayer: true,
+      perTeamPoolSize: 38,
+      sharedPoolMultiplier: 26,
+    });
+    expect(byExact.length).toBe(2);
   });
 });

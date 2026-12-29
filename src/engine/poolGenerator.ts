@@ -69,8 +69,11 @@ export function filterCardsByRules(
 
   return allCards.filter((card) => {
     if (card.year < filter.yearStart || card.year > filter.yearEnd) return false;
-    if (leagueSet && !teamOverride && !leagueSet.has(card.league)) return false;
-    if (allowedTeams && !allowedTeams.has(card.team)) return false;
+    if (allowedTeams) {
+      if (!allowedTeams.has(card.team)) return false;
+    } else if (leagueSet && !leagueSet.has(card.league)) {
+      return false;
+    }
     if (filter.qualifiedOnly && !card.isQual) return false;
     if (card.kind === 'batter') {
       if (!filter.qualifiedOnly && card.raw.pa < minPa) return false;
