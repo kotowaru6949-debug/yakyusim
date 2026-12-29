@@ -40,13 +40,16 @@ import {
   pickSeasonMvp,
 } from './engine/simEngine';
 import {
+  FOREIGN_DRAFT_CHECKPOINTS,
+  autoCompleteForeignDraft,
   executeTrade,
-  generateForeignMarket,
-  refreshForeignMarket,
-  signForeignPlayer,
+  pickForeignDraftPlayer,
+  runCpuForeignDraftStep,
+  shouldTriggerForeignDraft,
+  startForeignDraftEvent,
   updateInSeasonRoster,
 } from './engine/transactionEngine';
-import type { PlayerCard, RosterSlotKey } from './types/player';
+import type { RosterSlotKey } from './types/player';
 import {
   buildRoomSnapshot,
   generateRoomCode,
@@ -350,6 +353,21 @@ export default function App() {
         return;
       }
 
+      if (msg.type === 'PICK_FOREIGN_DRAFT') {
+        if (curr.connectedTeamMap[msg.teamId]?.peerId !== peerId) return;
+        setSeason((prev) => {
+          if (!prev || !prev.activeForeignDraft) return prev;
+          const res = pickForeignDraftPlayer(
+            prev,
+            msg.teamId,
+            msg.cardId,
+            msg.replaceSlot,
+          );
+          return 'error' in res ? prev : res;
+        });
+        return;
+      }
+
       if (msg.type === 'UPDATE_LINEUP') {
         if (curr.connectedTeamMap[msg.teamId]?.peerId !== peerId) return;
         setDraft((prev) => {
@@ -499,27 +517,15 @@ export default function App() {
   };
 
   const handleStartSeason = () => {
-    if (!draft || !dataset) return;
+    if (!draft) return;
     const teams = draft.config.teams
       .map((t) => draft.rosters[t.id])
       .filter((r): r is TeamRoster => Boolean(r));
-    const usedCardIds: Record<string, boolean> = {};
-    const usedPlayerKeys: Record<string, boolean> = {};
-    for (const t of teams) {
-      for (const c of Object.values(t.slots)) {
-        if (c) {
-          usedCardIds[c.id] = true;
-          usedPlayerKeys[c.playerKey] = true;
-        }
-      }
-    }
-    const initialForeignMarket = generateForeignMarket(
-      dataset.allCards,
-      config.filter,
-      usedCardIds,
-      usedPlayerKeys,
+    setSeason(
+      createSeasonState(teams, {
+        foreignDraftCheckpoints: [...FOREIGN_DRAFT_CHECKPOINTS],
+      }),
     );
-    setSeason(createSeasonState(teams, { initialForeignMarket }));
     setSavedSeasonId(null);
     setScreen('season');
   };
@@ -537,28 +543,24 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleSignForeign = (
+  const handlePickForeignDraft = (
     teamId: string,
-    foreignCard: PlayerCard,
+    cardId: string,
     replaceSlot: RosterSlotKey,
-  ): { ok: boolean; error?: string } => {
-    if (!season || !dataset) return { ok: false, error: 'データ未準備です' };
-    const result = signForeignPlayer(
-      season,
-      teamId,
-      foreignCard,
-      replaceSlot,
-      dataset.allCards,
-      config.filter,
-    );
-    if ('error' in result) return { ok: false, error: result.error };
-    setSeason(result);
-    return { ok: true };
+  ) => {
+    setSeason((prev) => {
+      if (!prev) return prev;
+      const res = pickForeignDraftPlayer(prev, teamId, cardId, replaceSlot);
+      return 'error' in res ? prev : res;
+    });
   };
 
-  const handleRefreshForeignMarket = () => {
-    if (!season || !dataset) return;
-    setSeason(refreshForeignMarket(season, dataset.allCards, config.filter));
+  const handleCpuForeignDraftStep = useCallback(() => {
+    setSeason((prev) => (prev ? runCpuForeignDraftStep(prev) : prev));
+  }, []);
+
+  const handleAutoCompleteForeignDraft = () => {
+    setSeason((prev) => (prev ? autoCompleteForeignDraft(prev) : prev));
   };
 
   const handleUpdateInSeasonRoster = (updated: TeamRoster) => {
@@ -567,8 +569,12 @@ export default function App() {
   };
 
   const handleAdvanceDays = (days: number) => {
-    if (!season) return;
-    const next = advanceSeasonDays(season, days);
+    if (!season || !dataset) return;
+    let next = advanceSeasonDays(season, days);
+    // Automatically open forced Foreign Player Draft at Day 50 / Day 95
+    if (shouldTriggerForeignDraft(next) !== null) {
+      next = startForeignDraftEvent(next, dataset.allCards, config.filter);
+    }
     setSeason(next);
 
     if (next.isComplete && savedSeasonId === null) {
@@ -705,12 +711,16 @@ export default function App() {
     return (
       <SeasonScreen
         season={season}
+        remoteConnectedTeamIds={remoteConnectedTeamIds}
+        hostOverrideTeamIds={hostOverrideTeamIds}
+        onToggleHostOverride={handleToggleHostOverride}
         onAdvanceDays={handleAdvanceDays}
         onOpenAwards={() => setScreen('awards')}
         onExecuteTrade={handleExecuteTrade}
-        onSignForeign={handleSignForeign}
-        onRefreshForeignMarket={handleRefreshForeignMarket}
         onUpdateRoster={handleUpdateInSeasonRoster}
+        onPickForeignDraft={handlePickForeignDraft}
+        onCpuForeignDraftStep={handleCpuForeignDraftStep}
+        onAutoCompleteForeignDraft={handleAutoCompleteForeignDraft}
       />
     );
   }

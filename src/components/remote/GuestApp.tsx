@@ -19,6 +19,7 @@ import type { PlayerCard, RosterSlotKey } from '../../types/player';
 import { ALL_SLOTS, SLOT_LABEL, type BatterCard, type PitcherCard } from '../../types/player';
 import { normalizeName } from '../../data/loader';
 import { findOpenSlotForCard, getRosterSlotCounts } from '../../engine/cpuAi';
+import { getReplaceableSlotsForCard } from '../../engine/transactionEngine';
 import {
   normalizeRoomCode,
   type HostToGuestMessage,
@@ -62,6 +63,7 @@ export function GuestApp({ initialRoomCode, onExitToHost }: GuestAppProps) {
   const [sortKey, setSortKey] = useState<SortKey>('overall');
   const [onlyLegal, setOnlyLegal] = useState(true);
   const [inspectedCard, setInspectedCard] = useState<PlayerCard | null>(null);
+  const [selectedForeignCard, setSelectedForeignCard] = useState<PlayerCard | null>(null);
 
   const guestRef = useRef<PeerGuestHandle | null>(null);
 
@@ -427,6 +429,118 @@ export function GuestApp({ initialRoomCode, onExitToHost }: GuestAppProps) {
   // --- 4. Season / Awards View ---
   if (snapshot.screen === 'season' || snapshot.screen === 'awards') {
     const s = snapshot.season;
+    const fEv = s?.activeForeignDraft ?? null;
+    const mySeasonRoster = myTeamId && s?.rosters ? s.rosters[myTeamId] : null;
+    const isMyForeignTurn = Boolean(
+      fEv && myTeamId && fEv.orderTeamIds[fEv.currentIndex] === myTeamId,
+    );
+
+    if (fEv && mySeasonRoster) {
+      const currentTeam = snapshot.teams.find(
+        (t) => t.teamId === fEv.orderTeamIds[fEv.currentIndex],
+      );
+      return (
+        <div className="mx-auto max-w-md space-y-3 px-3 py-4">
+          <header className="rounded-2xl border border-fuchsia-500/50 bg-fuchsia-950/40 p-3 text-center">
+            <div className="text-[10px] font-black tracking-widest text-fuchsia-300">
+              強制イベント・逆ウェーバー順
+            </div>
+            <h1 className="text-base font-black text-white">{fEv.title}</h1>
+            <div
+              className={`mt-2 rounded-lg px-3 py-1.5 text-xs font-black ${
+                isMyForeignTurn
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-slate-900 text-slate-300'
+              }`}
+            >
+              {isMyForeignTurn
+                ? '🎯 あなたの順番！助っ人1名を選択'
+                : `⏳ ${currentTeam?.teamName ?? '他チーム'} が選択中...`}
+            </div>
+          </header>
+
+          <div className="space-y-2">
+            {fEv.pool.map((card) => {
+              const replaceable = getReplaceableSlotsForCard(mySeasonRoster, card);
+              const isPicked = selectedForeignCard?.id === card.id;
+              return (
+                <div
+                  key={card.id}
+                  className="rounded-2xl border border-slate-800 bg-slate-900 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <TierBadge tier={card.tier} />
+                        <PosBadge
+                          pos={card.kind === 'batter' ? card.primaryPos : card.naturalRole}
+                        />
+                        <span className="truncate text-sm font-black text-white">
+                          {card.name}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] tabular-nums text-slate-400">
+                        {card.year} {card.team} /{' '}
+                        {card.kind === 'batter'
+                          ? `OPS+ ${card.raw.ops_plus.toFixed(1)}`
+                          : `FIP- ${card.raw.fip_minus.toFixed(1)}`}
+                      </div>
+                    </div>
+                    {!isPicked && (
+                      <button
+                        type="button"
+                        disabled={!isMyForeignTurn || replaceable.length === 0}
+                        onClick={() => setSelectedForeignCard(card)}
+                        className="shrink-0 rounded-xl bg-fuchsia-500 px-3 py-2 text-xs font-black text-white disabled:bg-slate-800 disabled:text-slate-500"
+                      >
+                        選ぶ
+                      </button>
+                    )}
+                  </div>
+                  {isPicked && isMyForeignTurn && (
+                    <div className="space-y-1 rounded-xl border border-amber-400/40 bg-slate-950 p-2">
+                      <div className="text-[10px] font-bold text-amber-300">
+                        入替する選手を選択:
+                      </div>
+                      {replaceable.map((slot) => (
+                        <button
+                          key={slot}
+                          type="button"
+                          onClick={() => {
+                            if (!myTeamId) return;
+                            guestRef.current?.send({
+                              type: 'PICK_FOREIGN_DRAFT',
+                              teamId: myTeamId,
+                              cardId: card.id,
+                              replaceSlot: slot,
+                            });
+                            setSelectedForeignCard(null);
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                        >
+                          <span>
+                            {SLOT_LABEL[slot]}: {mySeasonRoster.slots[slot]?.name}
+                          </span>
+                          <span className="font-black text-amber-300">入替 →</span>
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedForeignCard(null)}
+                        className="w-full text-[10px] text-slate-400"
+                      >
+                        キャンセル
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="mx-auto max-w-md space-y-4 px-3 py-5">
         <header className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-center">

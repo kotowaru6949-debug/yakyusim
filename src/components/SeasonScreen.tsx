@@ -11,14 +11,18 @@ import {
   Users,
 } from 'lucide-react';
 import type { SeasonState, TeamRoster, TitleEntry } from '../types/game';
-import type { PlayerCard, RosterSlotKey } from '../types/player';
+import type { RosterSlotKey } from '../types/player';
 import { getLeaderboards, getStandings } from '../engine/simEngine';
 import { isDeadlineOpen } from '../engine/transactionEngine';
 import { PosBadge, RankBadge, formatAvg, formatIp } from './ui/RankBadge';
 import { SeasonFrontOffice } from './SeasonFrontOffice';
+import { ForeignDraftPanel } from './ForeignDraftPanel';
 
 interface SeasonScreenProps {
   season: SeasonState;
+  remoteConnectedTeamIds?: Set<string>;
+  hostOverrideTeamIds?: Set<string>;
+  onToggleHostOverride?: (teamId: string) => void;
   onAdvanceDays: (days: number) => void;
   onOpenAwards: () => void;
   onExecuteTrade: (
@@ -27,29 +31,35 @@ interface SeasonScreenProps {
     teamBId: string,
     slotB: RosterSlotKey,
   ) => { ok: boolean; error?: string };
-  onSignForeign: (
-    teamId: string,
-    foreignCard: PlayerCard,
-    replaceSlot: RosterSlotKey,
-  ) => { ok: boolean; error?: string };
-  onRefreshForeignMarket: () => void;
   onUpdateRoster: (updated: TeamRoster) => void;
+  onPickForeignDraft: (
+    teamId: string,
+    cardId: string,
+    replaceSlot: RosterSlotKey,
+  ) => void;
+  onCpuForeignDraftStep: () => void;
+  onAutoCompleteForeignDraft: () => void;
 }
 
 export function SeasonScreen({
   season,
+  remoteConnectedTeamIds,
+  hostOverrideTeamIds,
+  onToggleHostOverride,
   onAdvanceDays,
   onOpenAwards,
   onExecuteTrade,
-  onSignForeign,
-  onRefreshForeignMarket,
   onUpdateRoster,
+  onPickForeignDraft,
+  onCpuForeignDraftStep,
+  onAutoCompleteForeignDraft,
 }: SeasonScreenProps) {
   const [tab, setTab] = useState<'standings' | 'teams' | 'titles' | 'front'>('standings');
   const [selectedTeamId, setSelectedTeamId] = useState<string>(
     season.teams[0]?.teamId ?? '',
   );
   const deadlineOpen = isDeadlineOpen(season);
+  const foreignDraftActive = Boolean(season.activeForeignDraft);
 
   const standings = useMemo(() => getStandings(season), [season]);
   const leaderboards = useMemo(() => getLeaderboards(season), [season]);
@@ -101,35 +111,39 @@ export function SeasonScreen({
               <>
                 <button
                   type="button"
+                  disabled={foreignDraftActive}
                   onClick={() => onAdvanceDays(1)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-700"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Play className="h-3.5 w-3.5 fill-current text-emerald-400" />
                   1試合進む
                 </button>
                 <button
                   type="button"
+                  disabled={foreignDraftActive}
                   onClick={() => onAdvanceDays(6)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-bold text-sky-300 transition hover:bg-sky-500/25"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-xs font-bold text-sky-300 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <SkipForward className="h-3.5 w-3.5" />
                   1週間 (6試合)
                 </button>
                 <button
                   type="button"
+                  disabled={foreignDraftActive}
                   onClick={() => onAdvanceDays(24)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-500/25"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Calendar className="h-3.5 w-3.5" />
                   1ヶ月 (24試合)
                 </button>
                 <button
                   type="button"
+                  disabled={foreignDraftActive}
                   onClick={() => onAdvanceDays(season.totalDays)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2 text-xs font-black text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:from-emerald-400 hover:to-teal-300"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 px-4 py-2 text-xs font-black text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:from-emerald-400 hover:to-teal-300 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <FastForward className="h-3.5 w-3.5" />
-                  143試合一括
+                  次イベント/終了まで一括
                 </button>
               </>
             ) : (
@@ -152,21 +166,42 @@ export function SeasonScreen({
               className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-teal-400 to-amber-300 transition-all duration-300"
               style={{ width: `${pct}%` }}
             />
-            <div
-              className="absolute inset-y-0 w-0.5 bg-fuchsia-400/90"
-              style={{ left: `${Math.round((season.tradeDeadlineDay / Math.max(1, season.totalDays)) * 100)}%` }}
-              title={`補強・トレード期限 (Day ${season.tradeDeadlineDay})`}
-            />
+            {season.foreignDraftCheckpoints.map((cp) => (
+              <div
+                key={cp}
+                className="absolute inset-y-0 w-1 bg-fuchsia-400/90"
+                style={{ left: `${Math.round((cp / Math.max(1, season.totalDays)) * 100)}%` }}
+                title={`助っ人外国人ドラフト (Day ${cp})`}
+              />
+            ))}
           </div>
           <div className="flex justify-between text-[10px] font-bold tabular-nums text-slate-400">
             <span>開幕</span>
             <span className={deadlineOpen ? 'text-fuchsia-300' : 'text-slate-500'}>
-              {deadlineOpen ? `補強期限 Day ${season.tradeDeadlineDay}` : '補強期限終了'}
+              {season.foreignDraftCheckpoints.length > 0
+                ? `助っ人ドラフト: ${season.foreignDraftCheckpoints.map((c) => `D${c}`).join('・')} / 期限D${season.tradeDeadlineDay}`
+                : deadlineOpen
+                  ? `補強期限 Day ${season.tradeDeadlineDay}`
+                  : '補強期限終了'}
             </span>
             <span>{pct}% 消化</span>
           </div>
         </div>
       </header>
+
+      {/* Forced Mid-Season Foreign Player Draft Event */}
+      {season.activeForeignDraft && (
+        <ForeignDraftPanel
+          season={season}
+          event={season.activeForeignDraft}
+          remoteConnectedTeamIds={remoteConnectedTeamIds}
+          hostOverrideTeamIds={hostOverrideTeamIds}
+          onToggleHostOverride={onToggleHostOverride}
+          onPickPlayer={onPickForeignDraft}
+          onCpuStep={onCpuForeignDraftStep}
+          onAutoComplete={onAutoCompleteForeignDraft}
+        />
+      )}
 
       {/* Tabs */}
       <nav className="flex flex-wrap gap-2" aria-label="シーズン情報切替">
@@ -200,8 +235,6 @@ export function SeasonScreen({
         <SeasonFrontOffice
           season={season}
           onExecuteTrade={onExecuteTrade}
-          onSignForeign={onSignForeign}
-          onRefreshForeignMarket={onRefreshForeignMarket}
           onUpdateRoster={onUpdateRoster}
         />
       )}

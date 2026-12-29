@@ -1,6 +1,7 @@
 import type {
   DraftPickLog,
   DraftState,
+  ForeignDraftEvent,
   GameConfig,
   PoolFilterConfig,
   SeasonState,
@@ -84,6 +85,8 @@ export interface RemoteSeasonSnapshot {
   standings: TeamStanding[];
   mvp: ReturnType<typeof pickSeasonMvp>;
   recentHighlights: { day: number; text: string }[];
+  activeForeignDraft: ForeignDraftEvent | null;
+  rosters?: Record<string, TeamRoster>;
 }
 
 export interface RemoteRoomSnapshot {
@@ -108,6 +111,12 @@ export type GuestToHostMessage =
   | { type: 'RENAME_TEAM'; teamId: string; name: string }
   | { type: 'SUBMIT_BID'; teamId: string; cardId: string }
   | { type: 'SUBMIT_WAIVER'; teamId: string; cardId: string }
+  | {
+      type: 'PICK_FOREIGN_DRAFT';
+      teamId: string;
+      cardId: string;
+      replaceSlot: RosterSlotKey;
+    }
   | {
       type: 'UPDATE_LINEUP';
       teamId: string;
@@ -178,6 +187,9 @@ export function buildRoomSnapshot({
 
   let seasonSnap: RemoteSeasonSnapshot | undefined;
   if (season) {
+    const rostersMap = season.activeForeignDraft
+      ? Object.fromEntries(season.teams.map((t) => [t.teamId, t]))
+      : undefined;
     seasonSnap = {
       nextDayIndex: season.nextDayIndex,
       totalDays: season.totalDays,
@@ -185,6 +197,8 @@ export function buildRoomSnapshot({
       standings: getStandings(season),
       mvp: season.isComplete ? pickSeasonMvp(season) : null,
       recentHighlights: season.recentHighlights.slice(0, 12),
+      activeForeignDraft: season.activeForeignDraft,
+      rosters: rostersMap,
     };
   }
 

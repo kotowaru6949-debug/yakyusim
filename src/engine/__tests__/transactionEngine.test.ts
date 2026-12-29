@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { buildSyntheticDataset } from './poolGenerator.test';
 import { autoCompleteDraft, createDraftState } from '../draftEngine';
-import { advanceSeasonDays, createSeasonState } from '../simEngine';
+import { advanceSeasonDays, createSeasonState, getStandings } from '../simEngine';
 import {
+  FOREIGN_DRAFT_CHECKPOINTS,
+  autoCompleteForeignDraft,
   evaluateCpuTrade,
   executeTrade,
   generateForeignMarket,
   isForeignPlayer,
+  shouldTriggerForeignDraft,
   signForeignPlayer,
+  startForeignDraftEvent,
 } from '../transactionEngine';
 import { createSeededRng } from '../poolGenerator';
 import { normalizeDataset } from '../../data/loader';
@@ -98,10 +102,16 @@ function setupSeason() {
   const extraForeign = [
     makeForeignBatter(1, 'R.バース', 1985),
     makeForeignBatter(2, 'T.オマリー', 1992),
+    makeForeignBatter(3, 'A.カブレラ', 2002),
+    makeForeignBatter(4, 'T.ローズ', 2001),
     makeForeignPitcher(1, 'J.スタンリッジ', 'SP', 2011),
     makeForeignPitcher(2, 'M.マイコラス', 'SP', 2015),
-    makeForeignPitcher(3, 'R.マルティネス', 'CL', 2023),
-    makeForeignPitcher(4, 'D.サファテ', 'CL', 2017),
+    makeForeignPitcher(3, 'K.ジョンソン', 'SP', 2016),
+    makeForeignPitcher(4, 'L.モイネロ', 'SP', 2024),
+    makeForeignPitcher(5, 'R.マルティネス', 'CL', 2023),
+    makeForeignPitcher(6, 'D.サファテ', 'CL', 2017),
+    makeForeignPitcher(7, 'R.オスナ', 'CL', 2023),
+    makeForeignPitcher(8, 'S.オスン', 'RP', 2019),
   ];
   const allCards = [...ds.allCards, ...extraForeign];
   const season = createSeasonState(Object.values(drafted.rosters), {
@@ -204,5 +214,54 @@ describe('transactionEngine', () => {
     const done = advanceSeasonDays(signed, signed.totalDays, rng);
     expect(done.isComplete).toBe(true);
     expect(done.batterStats[foreignBatter.id].pa).toBeGreaterThan(200);
+  });
+
+  it('pauses at Day 50 and Day 95 for mandatory reverse-standings Foreign Draft events', () => {
+    const { allCards, config, rng, season: baseSeason } = setupSeason();
+    const season0 = createSeasonState(baseSeason.teams, {
+      foreignDraftCheckpoints: [...FOREIGN_DRAFT_CHECKPOINTS],
+    });
+
+    // Clicking "143 games all at once" must stop right at Day 50!
+    let s = advanceSeasonDays(season0, season0.totalDays, rng);
+    expect(s.nextDayIndex).toBe(50);
+    expect(s.isComplete).toBe(false);
+    expect(shouldTriggerForeignDraft(s)).toBe(50);
+
+    const standings50 = getStandings(s);
+    const lastPlaceId = standings50[standings50.length - 1].teamId;
+    const firstPlaceId = standings50[0].teamId;
+
+    // Trigger Event #1 -> last place picks 1st, first place picks last!
+    s = startForeignDraftEvent(s, allCards, config.filter, rng);
+    expect(s.activeForeignDraft).not.toBeNull();
+    expect(s.activeForeignDraft!.eventNumber).toBe(1);
+    expect(s.activeForeignDraft!.orderTeamIds[0]).toBe(lastPlaceId);
+    expect(s.activeForeignDraft!.orderTeamIds[s.teams.length - 1]).toBe(firstPlaceId);
+
+    // Cannot advance while event is unresolved
+    expect(advanceSeasonDays(s, 10, rng).nextDayIndex).toBe(50);
+
+    // Complete Event #1
+    s = autoCompleteForeignDraft(s);
+    expect(s.activeForeignDraft).toBeNull();
+    expect(s.completedForeignDrafts).toEqual([50]);
+    expect(s.transactions.length).toBe(s.teams.length);
+
+    // Advancing again must stop right at Day 95!
+    s = advanceSeasonDays(s, s.totalDays, rng);
+    expect(s.nextDayIndex).toBe(95);
+    expect(shouldTriggerForeignDraft(s)).toBe(95);
+
+    s = startForeignDraftEvent(s, allCards, config.filter, rng);
+    expect(s.activeForeignDraft!.eventNumber).toBe(2);
+    s = autoCompleteForeignDraft(s);
+    expect(s.completedForeignDrafts).toEqual([50, 95]);
+
+    // Now advancing finishes all 143 games cleanly!
+    s = advanceSeasonDays(s, s.totalDays, rng);
+    expect(s.isComplete).toBe(true);
+    expect(s.nextDayIndex).toBe(143);
+    expect(s.transactions.length).toBe(s.teams.length * 2);
   });
 });

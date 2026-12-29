@@ -223,6 +223,24 @@ export interface TransactionLog {
   summary: string;
 }
 
+export interface ForeignDraftPick {
+  teamId: string;
+  teamName: string;
+  card: PlayerCard;
+  replaceSlot: RosterSlotKey;
+  replacedPlayerName: string;
+}
+
+export interface ForeignDraftEvent {
+  eventNumber: 1 | 2;
+  triggerDay: number; // 50 or 95
+  title: string;
+  orderTeamIds: string[]; // reverse standings order (last place -> first place)
+  currentIndex: number;
+  pool: PlayerCard[];
+  picks: ForeignDraftPick[];
+}
+
 export interface SeasonState {
   teams: TeamRoster[];
   schedule: ScheduledMatchup[];
@@ -248,6 +266,10 @@ export interface SeasonState {
   usedCardIds: Record<string, boolean>;
   usedPlayerKeys: Record<string, boolean>;
   transactions: TransactionLog[];
+  // Mandatory mid-season Foreign Player Draft events (Day 50 & Day 95)
+  foreignDraftCheckpoints: number[];
+  completedForeignDrafts: number[];
+  activeForeignDraft: ForeignDraftEvent | null;
 }
 
 export interface TitleEntry {

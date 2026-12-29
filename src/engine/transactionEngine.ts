@@ -1,5 +1,7 @@
 import type {
   BatterSeasonStats,
+  ForeignDraftEvent,
+  ForeignDraftPick,
   PitcherSeasonStats,
   PoolFilterConfig,
   SeasonState,
@@ -18,6 +20,7 @@ import { createSeededRng, shuffle } from './poolGenerator';
 import { getStandings } from './simEngine';
 
 export const TRADE_DEADLINE_DAY = 100;
+export const FOREIGN_DRAFT_CHECKPOINTS = [50, 95] as const;
 export const MAX_TRADES_PER_TEAM = 3;
 export const MAX_FOREIGN_SIGNS_PER_TEAM = 2;
 export const FOREIGN_MARKET_SIZE = 6;
@@ -631,4 +634,226 @@ export function updateInSeasonRoster(
     ),
     pitcherStats: nextPitcherStats,
   };
+}
+
+// ---------- Forced Mid-Season Foreign Player Draft (Day 50 & Day 95) ----------
+
+export function shouldTriggerForeignDraft(season: SeasonState): number | null {
+  if (season.isComplete || season.activeForeignDraft) return null;
+  if (
+    season.foreignDraftCheckpoints.includes(season.nextDayIndex) &&
+    !season.completedForeignDrafts.includes(season.nextDayIndex)
+  ) {
+    return season.nextDayIndex;
+  }
+  return null;
+}
+
+export function startForeignDraftEvent(
+  season: SeasonState,
+  allCards: PlayerCard[],
+  filter: PoolFilterConfig | undefined,
+  rng: () => number = Math.random,
+): SeasonState {
+  const triggerDay = season.nextDayIndex;
+  const eventNumber: 1 | 2 = season.completedForeignDrafts.length === 0 ? 1 : 2;
+  const title =
+    eventNumber === 1
+      ? `第1回 緊急・助っ人外国人ドラフト（Day ${triggerDay}）`
+      : `第2回 期限直前・助っ人外国人ドラフト（Day ${triggerDay}）`;
+
+  // Reverse standings order: last place picks 1st!
+  const orderTeamIds = [...getStandings(season)].reverse().map((s) => s.teamId);
+  const teamCount = season.teams.length;
+  const desiredPoolSize = Math.max(12, teamCount * 3);
+
+  const poolCandidates = getForeignPool(
+    allCards,
+    filter,
+    season.usedCardIds,
+    season.usedPlayerKeys,
+    new Set(),
+  );
+  const noDup = Boolean(filter?.noDuplicatePlayer);
+  const pickedIds = new Set<string>();
+  const pickedKeys = new Set<string>();
+  const pool: PlayerCard[] = [];
+
+  const batters = poolCandidates.filter((c) => c.kind === 'batter');
+  const sps = poolCandidates.filter((c) => c.kind === 'pitcher' && c.naturalRole === 'SP');
+  const rps = poolCandidates.filter((c) => c.kind === 'pitcher' && c.naturalRole !== 'SP');
+
+  // Guarantee enough batters, SP, and RP/CL so every team can make a great upgrade
+  const perRole = Math.max(3, Math.ceil(desiredPoolSize / 3));
+  pool.push(...pickWeightedForeign(batters, perRole, rng, pickedIds, pickedKeys, noDup));
+  pool.push(...pickWeightedForeign(sps, perRole, rng, pickedIds, pickedKeys, noDup));
+  pool.push(...pickWeightedForeign(rps, perRole, rng, pickedIds, pickedKeys, noDup));
+  if (pool.length < desiredPoolSize) {
+    pool.push(
+      ...pickWeightedForeign(
+        poolCandidates,
+        desiredPoolSize - pool.length,
+        rng,
+        pickedIds,
+        pickedKeys,
+        noDup,
+      ),
+    );
+  }
+  pool.sort((a, b) => b.overallScore - a.overallScore);
+
+  const event: ForeignDraftEvent = {
+    eventNumber,
+    triggerDay,
+    title,
+    orderTeamIds,
+    currentIndex: 0,
+    pool,
+    picks: [],
+  };
+
+  return {
+    ...season,
+    activeForeignDraft: event,
+  };
+}
+
+export function pickForeignDraftPlayer(
+  season: SeasonState,
+  teamId: string,
+  cardId: string,
+  replaceSlot: RosterSlotKey,
+): SeasonState | { error: string } {
+  const ev = season.activeForeignDraft;
+  if (!ev) return { error: '現在助っ人ドラフトは開催されていません' };
+  const expectedTeamId = ev.orderTeamIds[ev.currentIndex];
+  if (expectedTeamId !== teamId) {
+    return { error: '現在は別のチームの指名ターンです' };
+  }
+  const team = season.teams.find((t) => t.teamId === teamId);
+  if (!team) return { error: '対象チームが見つかりません' };
+  const card = ev.pool.find((c) => c.id === cardId);
+  if (!card) return { error: '指定された選手は既に指名済みか候補外です' };
+  if (!canPlaceCardInSlot(card, replaceSlot)) {
+    return { error: 'そのポジション枠には配置できません' };
+  }
+
+  const oldCard = team.slots[replaceSlot];
+  const nextTeam: TeamRoster = {
+    ...team,
+    slots: { ...team.slots, [replaceSlot]: card },
+  };
+
+  const nextBatterStats = { ...season.batterStats };
+  const nextPitcherStats = { ...season.pitcherStats };
+  const nextRpConsecutive = { ...season.rpConsecutive };
+
+  if (card.kind === 'batter') {
+    nextBatterStats[card.id] = makeEmptyBatterStats(nextTeam, card);
+  } else {
+    nextPitcherStats[card.id] = makeEmptyPitcherStats(nextTeam, card, replaceSlot);
+    nextRpConsecutive[card.id] = 0;
+  }
+
+  const pickRecord: ForeignDraftPick = {
+    teamId,
+    teamName: team.teamName,
+    card,
+    replaceSlot,
+    replacedPlayerName: oldCard?.name ?? '',
+  };
+
+  const nextIndex = ev.currentIndex + 1;
+  const isEventDone = nextIndex >= ev.orderTeamIds.length;
+  const summary = `【助っ人ドラフト${ev.eventNumber === 1 ? '①' : '②'}】${team.teamName} → ${card.name}（${card.year} ${card.team}）獲得${oldCard ? `（入替: ${oldCard.name}）` : ''}`;
+  const tx: TransactionLog = {
+    id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    day: ev.triggerDay,
+    type: 'foreign_sign',
+    summary,
+  };
+
+  return {
+    ...season,
+    teams: season.teams.map((t) => (t.teamId === teamId ? nextTeam : t)),
+    batterStats: nextBatterStats,
+    pitcherStats: nextPitcherStats,
+    rpConsecutive: nextRpConsecutive,
+    usedCardIds: { ...season.usedCardIds, [card.id]: true },
+    usedPlayerKeys: { ...season.usedPlayerKeys, [card.playerKey]: true },
+    foreignSignsUsed: {
+      ...season.foreignSignsUsed,
+      [teamId]: (season.foreignSignsUsed[teamId] ?? 0) + 1,
+    },
+    transactions: [tx, ...season.transactions],
+    recentHighlights: [
+      { day: ev.triggerDay, text: summary },
+      ...season.recentHighlights,
+    ].slice(0, 40),
+    activeForeignDraft: isEventDone
+      ? null
+      : {
+          ...ev,
+          pool: ev.pool.filter((c) => c.id !== card.id),
+          picks: [...ev.picks, pickRecord],
+          currentIndex: nextIndex,
+        },
+    completedForeignDrafts: isEventDone
+      ? [...season.completedForeignDrafts, ev.triggerDay]
+      : season.completedForeignDrafts,
+  };
+}
+
+export function chooseBestCpuForeignPick(
+  season: SeasonState,
+  teamId: string,
+): { card: PlayerCard; slot: RosterSlotKey } | null {
+  const ev = season.activeForeignDraft;
+  if (!ev || ev.pool.length === 0) return null;
+  const team = season.teams.find((t) => t.teamId === teamId);
+  if (!team) return null;
+
+  let best: { card: PlayerCard; slot: RosterSlotKey; delta: number } | null = null;
+  for (const card of ev.pool) {
+    const slots = getReplaceableSlotsForCard(team, card);
+    for (const slot of slots) {
+      const oldCard = team.slots[slot];
+      const delta = card.overallScore - (oldCard?.overallScore ?? 0);
+      if (!best || delta > best.delta) {
+        best = { card, slot, delta };
+      }
+    }
+  }
+  return best ? { card: best.card, slot: best.slot } : null;
+}
+
+export function runCpuForeignDraftStep(season: SeasonState): SeasonState {
+  const ev = season.activeForeignDraft;
+  if (!ev) return season;
+  const teamId = ev.orderTeamIds[ev.currentIndex];
+  const pick = teamId ? chooseBestCpuForeignPick(season, teamId) : null;
+  if (!pick) {
+    // Graceful skip if no legal foreign player matches remaining slots
+    const nextIndex = ev.currentIndex + 1;
+    const isDone = nextIndex >= ev.orderTeamIds.length;
+    return {
+      ...season,
+      activeForeignDraft: isDone ? null : { ...ev, currentIndex: nextIndex },
+      completedForeignDrafts: isDone
+        ? [...season.completedForeignDrafts, ev.triggerDay]
+        : season.completedForeignDrafts,
+    };
+  }
+  const result = pickForeignDraftPlayer(season, teamId, pick.card.id, pick.slot);
+  return 'error' in result ? season : result;
+}
+
+export function autoCompleteForeignDraft(season: SeasonState): SeasonState {
+  let curr = season;
+  let guard = 0;
+  while (curr.activeForeignDraft && guard < 20) {
+    guard++;
+    curr = runCpuForeignDraftStep(curr);
+  }
+  return curr;
 }

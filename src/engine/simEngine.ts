@@ -90,7 +90,11 @@ export function buildSchedule(teams: TeamRoster[]): ScheduledMatchup[] {
 
 export function createSeasonState(
   teams: TeamRoster[],
-  options?: { initialForeignMarket?: PlayerCard[]; tradeDeadlineDay?: number },
+  options?: {
+    initialForeignMarket?: PlayerCard[];
+    tradeDeadlineDay?: number;
+    foreignDraftCheckpoints?: number[];
+  },
 ): SeasonState {
   const schedule = buildSchedule(teams);
   const totalDays = schedule.reduce((mx, g) => Math.max(mx, g.day), 0);
@@ -209,6 +213,9 @@ export function createSeasonState(
     usedCardIds,
     usedPlayerKeys,
     transactions: [],
+    foreignDraftCheckpoints: options?.foreignDraftCheckpoints ?? [],
+    completedForeignDrafts: [],
+    activeForeignDraft: null,
   };
 }
 
@@ -1171,9 +1178,16 @@ export function advanceSeasonDays(
   daysToAdvance: number,
   rng: () => number = Math.random,
 ): SeasonState {
-  if (state.isComplete || daysToAdvance <= 0) return state;
+  if (state.isComplete || state.activeForeignDraft || daysToAdvance <= 0) return state;
 
-  const targetDay = Math.min(state.totalDays, state.nextDayIndex + daysToAdvance);
+  let targetDay = Math.min(state.totalDays, state.nextDayIndex + daysToAdvance);
+  // Stop cleanly at the next uncompleted mandatory foreign draft checkpoint (Day 50 / Day 95)
+  const nextCheckpoint = state.foreignDraftCheckpoints
+    .filter((cp) => !state.completedForeignDrafts.includes(cp) && cp > state.nextDayIndex)
+    .sort((a, b) => a - b)[0];
+  if (nextCheckpoint !== undefined && targetDay > nextCheckpoint) {
+    targetDay = nextCheckpoint;
+  }
   const teamMap = new Map(state.teams.map((t) => [t.teamId, t]));
 
   const nextState: SeasonState = {

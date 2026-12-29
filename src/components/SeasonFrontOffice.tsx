@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Globe,
   Lock,
-  RefreshCw,
   Shield,
   SlidersHorizontal,
   XCircle,
@@ -21,17 +20,14 @@ import {
   type RosterSlotKey,
 } from '../types/player';
 import {
-  MAX_FOREIGN_SIGNS_PER_TEAM,
   MAX_TRADES_PER_TEAM,
   canSwapSlots,
   evaluateCpuTrade,
   getCompatibleSlotsOnTeam,
-  getReplaceableSlotsForCard,
   isDeadlineOpen,
 } from '../engine/transactionEngine';
 import { evaluateTeamDefense } from '../engine/simEngine';
 import { PosBadge, RankBadge, TierBadge, formatAvg } from './ui/RankBadge';
-import { PlayerCardModal } from './ui/PlayerCardModal';
 
 interface SeasonFrontOfficeProps {
   season: SeasonState;
@@ -41,27 +37,19 @@ interface SeasonFrontOfficeProps {
     teamBId: string,
     slotB: RosterSlotKey,
   ) => { ok: boolean; error?: string };
-  onSignForeign: (
-    teamId: string,
-    foreignCard: PlayerCard,
-    replaceSlot: RosterSlotKey,
-  ) => { ok: boolean; error?: string };
-  onRefreshForeignMarket: () => void;
   onUpdateRoster: (updated: TeamRoster) => void;
 }
 
 export function SeasonFrontOffice({
   season,
   onExecuteTrade,
-  onSignForeign,
-  onRefreshForeignMarket,
   onUpdateRoster,
 }: SeasonFrontOfficeProps) {
   const humanTeams = useMemo(
     () => season.teams.filter((t) => t.isHuman),
     [season.teams],
   );
-  const [subTab, setSubTab] = useState<'trade' | 'foreign' | 'lineup'>('trade');
+  const [subTab, setSubTab] = useState<'trade' | 'lineup'>('trade');
   const [myTeamId, setMyTeamId] = useState<string>(
     humanTeams[0]?.teamId ?? season.teams[0]?.teamId ?? '',
   );
@@ -72,8 +60,6 @@ export function SeasonFrontOffice({
 
   const [selectedMySlot, setSelectedMySlot] = useState<RosterSlotKey | null>(null);
   const [selectedTargetSlot, setSelectedTargetSlot] = useState<RosterSlotKey | null>(null);
-  const [selectedForeignCard, setSelectedForeignCard] = useState<PlayerCard | null>(null);
-  const [inspectedCard, setInspectedCard] = useState<PlayerCard | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const deadlineOpen = isDeadlineOpen(season);
@@ -88,10 +74,6 @@ export function SeasonFrontOffice({
   const myTradesLeft = Math.max(
     0,
     MAX_TRADES_PER_TEAM - (season.tradesUsed[myTeamId] ?? 0),
-  );
-  const myForeignLeft = Math.max(
-    0,
-    MAX_FOREIGN_SIGNS_PER_TEAM - (season.foreignSignsUsed[myTeamId] ?? 0),
   );
 
   const compatibleTargetSlots = useMemo(() => {
@@ -145,20 +127,6 @@ export function SeasonFrontOffice({
     }
   };
 
-  const handleConfirmForeignSign = (replaceSlot: RosterSlotKey) => {
-    if (!myTeam || !selectedForeignCard) return;
-    const res = onSignForeign(myTeam.teamId, selectedForeignCard, replaceSlot);
-    if (res.ok) {
-      showToast(
-        'ok',
-        `${selectedForeignCard.name}（${selectedForeignCard.year}）を獲得しました！`,
-      );
-      setSelectedForeignCard(null);
-    } else {
-      showToast('err', res.error ?? '獲得できませんでした');
-    }
-  };
-
   const formatMiniStat = (card: PlayerCard): string => {
     if (card.kind === 'batter') {
       const s = season.batterStats[card.id];
@@ -184,7 +152,7 @@ export function SeasonFrontOffice({
 
   return (
     <div className="space-y-4">
-      {/* Deadline & Quotas Banner */}
+      {/* Deadline & Foreign Draft Status Banner */}
       <div
         className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${
           deadlineOpen
@@ -201,13 +169,11 @@ export function SeasonFrontOffice({
           <div>
             <div className="text-sm font-black text-white">
               {deadlineOpen
-                ? `補強・トレード期限（Day ${season.tradeDeadlineDay}）まで残り ${gamesLeftUntilDeadline} 試合`
-                : `補強・トレード期限（Day ${season.tradeDeadlineDay}）は終了しました`}
+                ? `トレード期限（Day ${season.tradeDeadlineDay}）まで残り ${gamesLeftUntilDeadline} 試合`
+                : `トレード期限（Day ${season.tradeDeadlineDay}）は終了しました`}
             </div>
             <p className="text-[11px] text-slate-400">
-              {deadlineOpen
-                ? 'NPB支配下登録期限（7/31相当）まで、トレード・助っ人外国人獲得が可能です。オーダー調整はいつでも可能。'
-                : 'トレード・助っ人獲得は締め切られましたが、オーダー調整はシーズン終了まで行えます。'}
+              助っ人外国人補強は Day 50 と Day 95 に逆ウェーバー順の強制イベントとして発生します（各球団必ず1名獲得）。
             </p>
           </div>
         </div>
@@ -216,9 +182,21 @@ export function SeasonFrontOffice({
           <span className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-bold text-sky-200">
             トレード残 {myTradesLeft}/{MAX_TRADES_PER_TEAM}
           </span>
-          <span className="rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 px-2.5 py-1 font-bold text-fuchsia-200">
-            助っ人残 {myForeignLeft}/{MAX_FOREIGN_SIGNS_PER_TEAM}
-          </span>
+          {season.foreignDraftCheckpoints.map((cp, idx) => {
+            const done = season.completedForeignDrafts.includes(cp);
+            return (
+              <span
+                key={cp}
+                className={`rounded-lg border px-2.5 py-1 font-bold ${
+                  done
+                    ? 'border-slate-700 bg-slate-800 text-slate-400'
+                    : 'border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-200'
+                }`}
+              >
+                助っ人{idx === 0 ? '①' : '②'} D{cp} {done ? '済' : '予定'}
+              </span>
+            );
+          })}
         </div>
       </div>
 
@@ -232,7 +210,6 @@ export function SeasonFrontOffice({
               onClick={() => {
                 setMyTeamId(t.teamId);
                 setSelectedMySlot(null);
-                setSelectedForeignCard(null);
                 if (targetTeamId === t.teamId) {
                   const other = season.teams.find((x) => x.teamId !== t.teamId);
                   setTargetTeamId(other?.teamId ?? '');
@@ -269,18 +246,6 @@ export function SeasonFrontOffice({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('foreign')}
-            className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
-              subTab === 'foreign'
-                ? 'bg-fuchsia-500 text-white'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Globe className="h-3.5 w-3.5" />
-            助っ人スカウト
-          </button>
-          <button
-            type="button"
             onClick={() => setSubTab('lineup')}
             className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 transition ${
               subTab === 'lineup'
@@ -314,7 +279,6 @@ export function SeasonFrontOffice({
       {/* --- SUBTAB 1: 1-on-1 TRADE --- */}
       {subTab === 'trade' && (
         <div className="space-y-4">
-          {/* Trade Proposal Summary Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <div className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2">
@@ -376,7 +340,6 @@ export function SeasonFrontOffice({
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            {/* My Team Roster */}
             <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
                 <h3 className="text-xs font-bold text-emerald-300">
@@ -429,7 +392,6 @@ export function SeasonFrontOffice({
               </div>
             </section>
 
-            {/* Target Team Roster */}
             <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                 <h3 className="text-xs font-bold text-sky-300">相手チーム</h3>
@@ -503,136 +465,7 @@ export function SeasonFrontOffice({
         </div>
       )}
 
-      {/* --- SUBTAB 2: FOREIGN FREE AGENT SCOUTING --- */}
-      {subTab === 'foreign' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-slate-300">
-              実在NPB助っ人外国人選手から途中補強できます（獲得すると対象枠の選手と入替）。
-            </p>
-            <button
-              type="button"
-              disabled={!deadlineOpen}
-              onClick={() => {
-                setSelectedForeignCard(null);
-                onRefreshForeignMarket();
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/15 px-3.5 py-2 text-xs font-bold text-fuchsia-200 transition hover:bg-fuchsia-500/25 disabled:opacity-40"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              スカウト市場を更新（新候補6名）
-            </button>
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {season.foreignMarket.map((card) => {
-              const replaceable = getReplaceableSlotsForCard(myTeam, card);
-              const isSelected = selectedForeignCard?.id === card.id;
-              return (
-                <div
-                  key={card.id}
-                  className={`flex flex-col justify-between gap-3 rounded-2xl border p-4 transition ${
-                    isSelected
-                      ? 'border-fuchsia-400 bg-fuchsia-950/30'
-                      : 'border-slate-800 bg-slate-900/85 hover:border-slate-700'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setInspectedCard(card)}
-                    className="space-y-2 text-left"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <TierBadge tier={card.tier} />
-                      <PosBadge
-                        pos={card.kind === 'batter' ? card.primaryPos : card.naturalRole}
-                      />
-                      <span className="text-[11px] tabular-nums text-slate-400">
-                        {card.year} {card.team}
-                      </span>
-                    </div>
-                    <div className="text-lg font-black text-white">{card.name}</div>
-                    {card.kind === 'batter' ? (
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-bold tabular-nums text-amber-300">
-                          OPS+ {card.raw.ops_plus.toFixed(1)} ・ {formatAvg(card.raw.avg)}{' '}
-                          {card.raw.hr}HR
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          <RankBadge compact label="ミ" rank={card.raw.meet_rank} value={card.raw.meet} />
-                          <RankBadge compact label="パ" rank={card.raw.power_rank} value={card.raw.power} />
-                          <RankBadge compact label="守" rank={card.raw.defense_rank} value={card.raw.defense} />
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-bold tabular-nums text-sky-300">
-                          FIP- {card.raw.fip_minus.toFixed(1)} ・ 防{card.raw.era.toFixed(2)} (
-                          {card.raw.ip.toFixed(0)}回)
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          <RankBadge compact label="球" rank={card.raw.stuff_rank} value={card.raw.stuff} />
-                          <RankBadge compact label="制" rank={card.raw.control_rank} value={card.raw.control} />
-                          <RankBadge compact label="ス" rank={card.raw.stamina_rank} value={card.raw.stamina} />
-                        </div>
-                      </div>
-                    )}
-                  </button>
-
-                  {isSelected ? (
-                    <div className="space-y-1.5 rounded-xl border border-fuchsia-500/40 bg-slate-950/80 p-2.5">
-                      <div className="text-[10px] font-bold text-fuchsia-300">
-                        入替先の枠を選択（退団する選手）:
-                      </div>
-                      <div className="space-y-1">
-                        {replaceable.map((slot) => {
-                          const oldCard = myTeam.slots[slot];
-                          return (
-                            <button
-                              key={slot}
-                              type="button"
-                              onClick={() => handleConfirmForeignSign(slot)}
-                              className="flex w-full items-center justify-between rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] hover:border-fuchsia-400 hover:bg-fuchsia-500/15"
-                            >
-                              <span className="truncate font-bold text-white">
-                                {SLOT_LABEL[slot]}: {oldCard?.name}
-                              </span>
-                              <span className="shrink-0 font-black text-fuchsia-300">入替 →</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedForeignCard(null)}
-                        className="w-full pt-1 text-[10px] text-slate-400 hover:text-white"
-                      >
-                        キャンセル
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!deadlineOpen || myForeignLeft <= 0 || replaceable.length === 0}
-                      onClick={() => setSelectedForeignCard(card)}
-                      className="w-full rounded-xl bg-fuchsia-500 py-2 text-xs font-black text-white transition hover:bg-fuchsia-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
-                    >
-                      {replaceable.length === 0 ? '該当枠なし' : '獲得して入替'}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {season.foreignMarket.length === 0 && (
-              <div className="col-span-full rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center text-xs text-slate-400">
-                現在のスカウト市場に候補がいません。「スカウト市場を更新」を押してください。
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* --- SUBTAB 3: IN-SEASON LINEUP ADJUSTMENT --- */}
+      {/* --- SUBTAB 2: IN-SEASON LINEUP ADJUSTMENT --- */}
       {subTab === 'lineup' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-950/30 px-4 py-2.5 text-xs">
@@ -827,7 +660,7 @@ export function SeasonFrontOffice({
       {/* Transaction Log */}
       {season.transactions.length > 0 && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-2">
-          <h3 className="text-xs font-bold text-slate-300">今季のトレード・補強履歴</h3>
+          <h3 className="text-xs font-bold text-slate-300">今季のトレード・助っ人補強履歴</h3>
           <div className="space-y-1.5 text-xs">
             {season.transactions.map((tx) => (
               <div
@@ -843,11 +676,6 @@ export function SeasonFrontOffice({
           </div>
         </section>
       )}
-
-      <PlayerCardModal
-        card={inspectedCard}
-        onClose={() => setInspectedCard(null)}
-      />
     </div>
   );
 }
