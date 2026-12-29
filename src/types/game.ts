@@ -216,6 +216,13 @@ export interface ScheduledMatchup {
   awayTeamId: string;
 }
 
+export interface TransactionLog {
+  id: string;
+  day: number;
+  type: 'trade' | 'foreign_sign';
+  summary: string;
+}
+
 export interface SeasonState {
   teams: TeamRoster[];
   schedule: ScheduledMatchup[];
@@ -232,6 +239,15 @@ export interface SeasonState {
   rpConsecutive: Record<string, number>; // cardId -> consecutive games pitched
   recentHighlights: { day: number; text: string }[];
   isComplete: boolean;
+  // Mid-season transactions (trade deadline ~ Day 100 / July 31)
+  tradeDeadlineDay: number;
+  tradesUsed: Record<string, number>;
+  foreignSignsUsed: Record<string, number>;
+  foreignScoutRerolls: number;
+  foreignMarket: PlayerCard[];
+  usedCardIds: Record<string, boolean>;
+  usedPlayerKeys: Record<string, boolean>;
+  transactions: TransactionLog[];
 }
 
 export interface TitleEntry {

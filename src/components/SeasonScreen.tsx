@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   Award,
   Calendar,
   FastForward,
@@ -9,25 +10,46 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import type { SeasonState, TitleEntry } from '../types/game';
+import type { SeasonState, TeamRoster, TitleEntry } from '../types/game';
+import type { PlayerCard, RosterSlotKey } from '../types/player';
 import { getLeaderboards, getStandings } from '../engine/simEngine';
+import { isDeadlineOpen } from '../engine/transactionEngine';
 import { PosBadge, RankBadge, formatAvg, formatIp } from './ui/RankBadge';
+import { SeasonFrontOffice } from './SeasonFrontOffice';
 
 interface SeasonScreenProps {
   season: SeasonState;
   onAdvanceDays: (days: number) => void;
   onOpenAwards: () => void;
+  onExecuteTrade: (
+    teamAId: string,
+    slotA: RosterSlotKey,
+    teamBId: string,
+    slotB: RosterSlotKey,
+  ) => { ok: boolean; error?: string };
+  onSignForeign: (
+    teamId: string,
+    foreignCard: PlayerCard,
+    replaceSlot: RosterSlotKey,
+  ) => { ok: boolean; error?: string };
+  onRefreshForeignMarket: () => void;
+  onUpdateRoster: (updated: TeamRoster) => void;
 }
 
 export function SeasonScreen({
   season,
   onAdvanceDays,
   onOpenAwards,
+  onExecuteTrade,
+  onSignForeign,
+  onRefreshForeignMarket,
+  onUpdateRoster,
 }: SeasonScreenProps) {
-  const [tab, setTab] = useState<'standings' | 'teams' | 'titles'>('standings');
+  const [tab, setTab] = useState<'standings' | 'teams' | 'titles' | 'front'>('standings');
   const [selectedTeamId, setSelectedTeamId] = useState<string>(
     season.teams[0]?.teamId ?? '',
   );
+  const deadlineOpen = isDeadlineOpen(season);
 
   const standings = useMemo(() => getStandings(season), [season]);
   const leaderboards = useMemo(() => getLeaderboards(season), [season]);
@@ -125,16 +147,23 @@ export function SeasonScreen({
 
         {/* Progress Bar */}
         <div className="space-y-1">
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+          <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
             <div
               className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-teal-400 to-amber-300 transition-all duration-300"
               style={{ width: `${pct}%` }}
             />
+            <div
+              className="absolute inset-y-0 w-0.5 bg-fuchsia-400/90"
+              style={{ left: `${Math.round((season.tradeDeadlineDay / Math.max(1, season.totalDays)) * 100)}%` }}
+              title={`補強・トレード期限 (Day ${season.tradeDeadlineDay})`}
+            />
           </div>
           <div className="flex justify-between text-[10px] font-bold tabular-nums text-slate-400">
             <span>開幕</span>
+            <span className={deadlineOpen ? 'text-fuchsia-300' : 'text-slate-500'}>
+              {deadlineOpen ? `補強期限 Day ${season.tradeDeadlineDay}` : '補強期限終了'}
+            </span>
             <span>{pct}% 消化</span>
-            <span>全日程終了</span>
           </div>
         </div>
       </header>
@@ -159,7 +188,23 @@ export function SeasonScreen({
           icon={<Award className="h-4 w-4" />}
           label="個人タイトル争い"
         />
+        <TabButton
+          active={tab === 'front'}
+          onClick={() => setTab('front')}
+          icon={<ArrowLeftRight className="h-4 w-4" />}
+          label={deadlineOpen ? '補強・トレード (受付中)' : 'オーダー調整'}
+        />
       </nav>
+
+      {tab === 'front' && (
+        <SeasonFrontOffice
+          season={season}
+          onExecuteTrade={onExecuteTrade}
+          onSignForeign={onSignForeign}
+          onRefreshForeignMarket={onRefreshForeignMarket}
+          onUpdateRoster={onUpdateRoster}
+        />
+      )}
 
       {/* Tab Content */}
       {tab === 'standings' && (

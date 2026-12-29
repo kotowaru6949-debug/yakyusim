@@ -204,6 +204,27 @@ export function AwardsScreen({
           ))}
         </div>
       </section>
+
+      {season.transactions.length > 0 && (
+        <section className="rounded-2xl border border-fuchsia-500/30 bg-slate-900/85 p-5 space-y-2">
+          <h2 className="text-sm font-bold text-fuchsia-300">
+            今季の電撃トレード・助っ人補強
+          </h2>
+          <div className="space-y-1.5 text-xs">
+            {season.transactions.map((tx) => (
+              <div
+                key={tx.id}
+                className="flex items-center gap-2 rounded-lg bg-slate-950/70 px-3 py-2"
+              >
+                <span className="font-mono text-[10px] font-bold text-amber-400">
+                  D{tx.day}
+                </span>
+                <span className="text-slate-200">{tx.summary}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

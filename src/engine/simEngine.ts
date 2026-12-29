@@ -11,6 +11,7 @@ import type {
 import type {
   BatterCard,
   PitcherCard,
+  PlayerCard,
   RosterSlotKey,
 } from '../types/player';
 import type { RankLetter } from '../types/raw';
@@ -87,7 +88,10 @@ export function buildSchedule(teams: TeamRoster[]): ScheduledMatchup[] {
   return schedule.map((s) => ({ ...s, day: dayMap.get(s.day) ?? s.day }));
 }
 
-export function createSeasonState(teams: TeamRoster[]): SeasonState {
+export function createSeasonState(
+  teams: TeamRoster[],
+  options?: { initialForeignMarket?: PlayerCard[]; tradeDeadlineDay?: number },
+): SeasonState {
   const schedule = buildSchedule(teams);
   const totalDays = schedule.reduce((mx, g) => Math.max(mx, g.day), 0);
 
@@ -96,10 +100,22 @@ export function createSeasonState(teams: TeamRoster[]): SeasonState {
   const teamRecords: SeasonState['teamRecords'] = {};
   const rotationIndex: Record<string, number> = {};
   const rpConsecutive: Record<string, number> = {};
+  const tradesUsed: Record<string, number> = {};
+  const foreignSignsUsed: Record<string, number> = {};
+  const usedCardIds: Record<string, boolean> = {};
+  const usedPlayerKeys: Record<string, boolean> = {};
 
   for (const team of teams) {
     teamRecords[team.teamId] = { w: 0, l: 0, t: 0, rs: 0, ra: 0, last10: [] };
     rotationIndex[team.teamId] = 0;
+    tradesUsed[team.teamId] = 0;
+    foreignSignsUsed[team.teamId] = 0;
+    for (const card of Object.values(team.slots)) {
+      if (card) {
+        usedCardIds[card.id] = true;
+        usedPlayerKeys[card.playerKey] = true;
+      }
+    }
 
     for (const slot of team.battingOrder) {
       const c = team.slots[slot];
@@ -185,6 +201,14 @@ export function createSeasonState(teams: TeamRoster[]): SeasonState {
     rpConsecutive,
     recentHighlights: [],
     isComplete: false,
+    tradeDeadlineDay: options?.tradeDeadlineDay ?? 100,
+    tradesUsed,
+    foreignSignsUsed,
+    foreignScoutRerolls: 0,
+    foreignMarket: options?.initialForeignMarket ?? [],
+    usedCardIds,
+    usedPlayerKeys,
+    transactions: [],
   };
 }
 
