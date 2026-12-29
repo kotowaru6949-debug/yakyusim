@@ -25,6 +25,9 @@ type SortKey = 'overall' | 'ops_plus' | 'defense' | 'fip_minus' | 'k_bb_pct_plus
 
 interface DraftScreenProps {
   draft: DraftState;
+  remoteConnectedTeamIds?: Set<string>;
+  hostOverrideTeamIds?: Set<string>;
+  onToggleHostOverride?: (teamId: string) => void;
   onSubmitBid: (teamId: string, cardId: string) => void;
   onContinueReveal: () => void;
   onSubmitWaiver: (cardId: string) => void;
@@ -37,6 +40,9 @@ interface DraftScreenProps {
 
 export function DraftScreen({
   draft,
+  remoteConnectedTeamIds,
+  hostOverrideTeamIds,
+  onToggleHostOverride,
   onSubmitBid,
   onContinueReveal,
   onSubmitWaiver,
@@ -55,18 +61,49 @@ export function DraftScreen({
   const [privacyUnlockedFor, setPrivacyUnlockedFor] = useState<string | null>(null);
   const [sideTab, setSideTab] = useState<'roster' | 'log'>('roster');
 
+  const isTeamRemote = (teamId: string | null) =>
+    Boolean(
+      teamId &&
+        remoteConnectedTeamIds?.has(teamId) &&
+        !hostOverrideTeamIds?.has(teamId),
+    );
+
+  // In bid_select, pick the first local (non-phone) pending human team so Host PC never waits behind a phone
+  const localPendingHumans =
+    draft.phase === 'bid_select'
+      ? draft.pendingBidTeamIds.filter(
+          (id) =>
+            draft.rosters[id]?.isHuman &&
+            !draft.submittedBids[id] &&
+            !isTeamRemote(id),
+        )
+      : [];
+
   const activeTeamId =
-    getActiveTeamId(draft) ??
-    (draft.phase === 'complete' ? (draft.config.teams[0]?.id ?? null) : null);
+    draft.phase === 'bid_select'
+      ? (localPendingHumans[0] ?? getActiveTeamId(draft))
+      : (getActiveTeamId(draft) ??
+        (draft.phase === 'complete' ? (draft.config.teams[0]?.id ?? null) : null));
   const activeRoster = activeTeamId ? draft.rosters[activeTeamId] : null;
   const activeIsHuman = activeRoster?.isHuman ?? false;
+  const waitingForRemoteBid =
+    draft.phase === 'bid_select' &&
+    localPendingHumans.length === 0 &&
+    Boolean(activeTeamId) &&
+    isTeamRemote(activeTeamId);
+  const waitingForRemoteWaiver =
+    draft.phase === 'waiver_pick' &&
+    Boolean(activeTeamId) &&
+    activeIsHuman &&
+    isTeamRemote(activeTeamId);
 
-  // Reset hotseat privacy cover whenever active bidder changes in multi-human secret bid mode
+  // Only show hotseat privacy cover when 2+ LOCAL (non-phone) human teams are still pending in the same round
   const needsPrivacyCover =
     draft.phase === 'bid_select' &&
-    draft.config.humanCount > 1 &&
+    localPendingHumans.length > 1 &&
     Boolean(activeTeamId) &&
-    activeIsHuman;
+    activeIsHuman &&
+    !waitingForRemoteBid;
 
   const turnKey = `${draft.round}_${draft.isHazureBid ? 'h' : 'm'}_${activeTeamId ?? ''}`;
   const isPrivacyLocked = needsPrivacyCover && privacyUnlockedFor !== turnKey;
@@ -380,13 +417,68 @@ export function DraftScreen({
         </section>
       )}
 
+      {/* Live Remote Bid Status Bar */}
+      {draft.phase === 'bid_select' && (remoteConnectedTeamIds?.size ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-500/30 bg-slate-900/85 px-4 py-2.5 text-xs">
+          <span className="font-bold text-sky-300">入札状況:</span>
+          {draft.pendingBidTeamIds
+            .filter((id) => draft.rosters[id]?.isHuman)
+            .map((id) => {
+              const r = draft.rosters[id];
+              const submitted = Boolean(draft.submittedBids[id]);
+              const onPhone = isTeamRemote(id);
+              return (
+                <span
+                  key={id}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-bold ${
+                    submitted
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  {onPhone && '📱 '}
+                  {r?.teamName}: {submitted ? '入札済 ✓' : '選択中...'}
+                </span>
+              );
+            })}
+        </div>
+      )}
+
       {/* Main Split Workspace */}
       {draft.phase !== 'bid_reveal' && (
         <div className="grid gap-4 xl:grid-cols-12">
           {/* Left: Candidate Browser */}
           <div className="space-y-3 xl:col-span-8">
-            {/* Hotseat Privacy Cover */}
-            {isPrivacyLocked && activeRoster ? (
+            {/* Remote Waiting Overlay */}
+            {(waitingForRemoteBid || waitingForRemoteWaiver) && activeRoster ? (
+              <div className="flex min-h-[24rem] flex-col items-center justify-center gap-4 rounded-2xl border border-sky-500/40 bg-slate-900/95 p-8 text-center">
+                <div className="text-4xl">📱</div>
+                <div className="space-y-1">
+                  <div className="text-xs font-bold tracking-widest text-sky-400">
+                    REMOTE SMARTPHONE TURN
+                  </div>
+                  <h2 className="text-2xl font-black text-white">
+                    {waitingForRemoteBid
+                      ? 'スマホからの秘密入札を待機中...'
+                      : `「${activeRoster.teamName}」（スマホ）が指名中...`}
+                  </h2>
+                  <p className="text-sm text-slate-400">
+                    {waitingForRemoteBid
+                      ? 'スマホ側で全員の入札が送信されると、自動で一斉オープンに進みます。'
+                      : 'スマホで選手が選択されると自動で次へ進みます。'}
+                  </p>
+                </div>
+                {activeTeamId && onToggleHostOverride && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleHostOverride(activeTeamId)}
+                    className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-300 transition hover:bg-slate-700 hover:text-white"
+                  >
+                    親PCで「{activeRoster.teamName}」を代理操作する
+                  </button>
+                )}
+              </div>
+            ) : isPrivacyLocked && activeRoster ? (
               <div className="flex min-h-[24rem] flex-col items-center justify-center gap-4 rounded-2xl border border-amber-500/40 bg-slate-900/95 p-8 text-center">
                 <EyeOff className="h-12 w-12 text-amber-400" />
                 <div className="space-y-1">

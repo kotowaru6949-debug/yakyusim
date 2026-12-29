@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import type {
   CpuPersonality,
@@ -27,6 +27,7 @@ import {
   autoCompleteDraft,
   continueAfterBidReveal,
   createDraftState,
+  getPoolForTeam,
   rerollDraftPool,
   runCpuWaiverStep,
   submitSecretBid,
@@ -38,11 +39,23 @@ import {
   getStandings,
   pickSeasonMvp,
 } from './engine/simEngine';
+import {
+  buildRoomSnapshot,
+  generateRoomCode,
+  getRoomCodeFromUrl,
+  type GuestToHostMessage,
+} from './remote/protocol';
+import {
+  createPeerHost,
+  type HostStatus,
+  type PeerHostHandle,
+} from './remote/peerHost';
 import { SetupScreen } from './components/SetupScreen';
 import { DraftScreen } from './components/DraftScreen';
 import { LineupScreen } from './components/LineupScreen';
 import { SeasonScreen } from './components/SeasonScreen';
 import { AwardsScreen } from './components/AwardsScreen';
+import { GuestApp } from './components/remote/GuestApp';
 
 type AppScreen = 'setup' | 'draft' | 'lineup' | 'season' | 'awards';
 
@@ -99,6 +112,9 @@ function createInitialConfig(): GameConfig {
 }
 
 export default function App() {
+  const [urlRoomCode] = useState<string | null>(() => getRoomCodeFromUrl());
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => Boolean(urlRoomCode));
+
   const [dataset, setDataset] = useState<LoadedDataset | null>(null);
   const [loadMsg, setLoadMsg] = useState('選手データを読み込み準備中...');
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -111,6 +127,43 @@ export default function App() {
     loadHallOfFame(),
   );
   const [savedSeasonId, setSavedSeasonId] = useState<string | null>(null);
+
+  // --- Remote Host (PeerJS) State ---
+  const [remoteRoomCode, setRemoteRoomCode] = useState<string | null>(null);
+  const [remoteStatus, setRemoteStatus] = useState<HostStatus>('closed');
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [connectedTeamMap, setConnectedTeamMap] = useState<
+    Record<string, { peerId: string; guestName?: string }>
+  >({});
+  const [hostOverrideTeamIds, setHostOverrideTeamIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [poolVersion, setPoolVersion] = useState(0);
+
+  const hostRef = useRef<PeerHostHandle | null>(null);
+  const latestStateRef = useRef({
+    screen,
+    config,
+    draft,
+    season,
+    connectedTeamMap,
+    remoteRoomCode,
+    poolVersion,
+  });
+  latestStateRef.current = {
+    screen,
+    config,
+    draft,
+    season,
+    connectedTeamMap,
+    remoteRoomCode,
+    poolVersion,
+  };
+
+  const remoteConnectedTeamIds = useMemo(
+    () => new Set(Object.keys(connectedTeamMap)),
+    [connectedTeamMap],
+  );
 
   const fetchData = useCallback(async (forceRefresh = false) => {
     setLoadError(null);
@@ -127,7 +180,10 @@ export default function App() {
           prevMax === null ||
           prev.filter.yearEnd === prevMax ||
           prev.filter.yearEnd > ds.yearRange.max;
-        const nextStart = Math.max(ds.yearRange.min, Math.min(ds.yearRange.max, prev.filter.yearStart));
+        const nextStart = Math.max(
+          ds.yearRange.min,
+          Math.min(ds.yearRange.max, prev.filter.yearStart),
+        );
         const nextEnd = shouldBumpEnd
           ? ds.yearRange.max
           : Math.max(nextStart, Math.min(ds.yearRange.max, prev.filter.yearEnd));
@@ -150,8 +206,266 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void fetchData(false);
-  }, [fetchData]);
+    if (!isGuestMode) {
+      void fetchData(false);
+    }
+  }, [fetchData, isGuestMode]);
+
+  // --- Host PeerJS Message Handler ---
+  const sendPoolToPeer = useCallback((peerId: string, teamId: string) => {
+    const { draft: d, poolVersion: pv } = latestStateRef.current;
+    if (!d || !hostRef.current) return;
+    hostRef.current.sendToPeer(peerId, {
+      type: 'POOL_SYNC',
+      poolVersion: pv,
+      cards: getPoolForTeam(d, teamId),
+    });
+  }, []);
+
+  const handleGuestMessage = useCallback(
+    (peerId: string, msg: GuestToHostMessage) => {
+      const curr = latestStateRef.current;
+      const sendSnapToPeer = () => {
+        if (!curr.remoteRoomCode || !hostRef.current) return;
+        hostRef.current.sendToPeer(peerId, {
+          type: 'STATE_SYNC',
+          snapshot: buildRoomSnapshot({
+            roomCode: curr.remoteRoomCode,
+            screen: curr.screen,
+            config: curr.config,
+            connectedTeamMap: curr.connectedTeamMap,
+            draft: curr.draft,
+            season: curr.season,
+          }),
+        });
+      };
+
+      if (msg.type === 'HELLO') {
+        sendSnapToPeer();
+        if (msg.reclaimTeamId) {
+          const team = curr.config.teams
+            .slice(0, curr.config.leagueSize)
+            .find((t) => t.id === msg.reclaimTeamId && t.isHuman);
+          if (team) {
+            const owner = curr.connectedTeamMap[team.id];
+            if (!owner || owner.peerId === peerId) {
+              setConnectedTeamMap((prev) => ({
+                ...prev,
+                [team.id]: { peerId, guestName: msg.guestName },
+              }));
+              hostRef.current?.sendToPeer(peerId, {
+                type: 'CLAIM_ACK',
+                teamId: team.id,
+                ok: true,
+              });
+              sendPoolToPeer(peerId, team.id);
+            }
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'CLAIM_TEAM') {
+        const team = curr.config.teams
+          .slice(0, curr.config.leagueSize)
+          .find((t) => t.id === msg.teamId && t.isHuman);
+        if (!team) {
+          hostRef.current?.sendToPeer(peerId, {
+            type: 'CLAIM_ACK',
+            teamId: msg.teamId,
+            ok: false,
+            reason: 'そのチームは選択できません',
+          });
+          return;
+        }
+        const existing = curr.connectedTeamMap[team.id];
+        if (existing && existing.peerId !== peerId) {
+          hostRef.current?.sendToPeer(peerId, {
+            type: 'CLAIM_ACK',
+            teamId: msg.teamId,
+            ok: false,
+            reason: 'すでに他のプレイヤーが使用中です',
+          });
+          return;
+        }
+        setConnectedTeamMap((prev) => {
+          const next = { ...prev };
+          for (const [k, v] of Object.entries(next)) {
+            if (v.peerId === peerId) delete next[k];
+          }
+          next[team.id] = { peerId, guestName: msg.guestName };
+          return next;
+        });
+        setHostOverrideTeamIds((prev) => {
+          if (!prev.has(team.id)) return prev;
+          const next = new Set(prev);
+          next.delete(team.id);
+          return next;
+        });
+        hostRef.current?.sendToPeer(peerId, {
+          type: 'CLAIM_ACK',
+          teamId: team.id,
+          ok: true,
+        });
+        if (curr.draft) {
+          sendPoolToPeer(peerId, team.id);
+        }
+        return;
+      }
+
+      if (msg.type === 'RENAME_TEAM') {
+        setConfig((prev) => ({
+          ...prev,
+          teams: prev.teams.map((t) =>
+            t.id === msg.teamId ? { ...t, name: msg.name.slice(0, 16) } : t,
+          ),
+        }));
+        return;
+      }
+
+      if (msg.type === 'SUBMIT_BID') {
+        if (curr.connectedTeamMap[msg.teamId]?.peerId !== peerId) return;
+        setDraft((prev) =>
+          prev ? submitSecretBid(prev, msg.teamId, msg.cardId) : prev,
+        );
+        return;
+      }
+
+      if (msg.type === 'SUBMIT_WAIVER') {
+        if (curr.connectedTeamMap[msg.teamId]?.peerId !== peerId) return;
+        setDraft((prev) => {
+          if (!prev || prev.phase !== 'waiver_pick') return prev;
+          const expected = prev.waiverOrder[prev.waiverIndex];
+          if (expected !== msg.teamId) return prev;
+          return submitWaiverPick(prev, msg.cardId);
+        });
+        return;
+      }
+
+      if (msg.type === 'UPDATE_LINEUP') {
+        if (curr.connectedTeamMap[msg.teamId]?.peerId !== peerId) return;
+        setDraft((prev) => {
+          if (!prev) return prev;
+          const existing = prev.rosters[msg.teamId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            rosters: {
+              ...prev.rosters,
+              [msg.teamId]: {
+                ...existing,
+                slots: msg.slots,
+                battingOrder: msg.battingOrder,
+                rotationOrder: msg.rotationOrder,
+                bullpenOrder: msg.bullpenOrder,
+                closerSlot: msg.closerSlot,
+              },
+            },
+          };
+        });
+      }
+    },
+    [sendPoolToPeer],
+  );
+
+  const handleOpenRoom = useCallback(() => {
+    hostRef.current?.destroy();
+    const code = generateRoomCode();
+    setRemoteRoomCode(code);
+    setRemoteError(null);
+    setConnectedTeamMap({});
+    const handle = createPeerHost(code, {
+      onStatusChange: (status, err) => {
+        setRemoteStatus(status);
+        setRemoteError(err ?? null);
+      },
+      onGuestConnected: () => {
+        // Guest will send HELLO and receive snapshot
+      },
+      onGuestDisconnected: (peerId) => {
+        setConnectedTeamMap((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const [tid, info] of Object.entries(next)) {
+            if (info.peerId === peerId) {
+              delete next[tid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      onMessage: handleGuestMessage,
+    });
+    hostRef.current = handle;
+  }, [handleGuestMessage]);
+
+  const handleCloseRoom = useCallback(() => {
+    hostRef.current?.destroy();
+    hostRef.current = null;
+    setRemoteRoomCode(null);
+    setRemoteStatus('closed');
+    setRemoteError(null);
+    setConnectedTeamMap({});
+    setHostOverrideTeamIds(new Set());
+  }, []);
+
+  const handleKickTeam = useCallback((teamId: string) => {
+    const info = latestStateRef.current.connectedTeamMap[teamId];
+    if (info) {
+      hostRef.current?.disconnectPeer(info.peerId);
+    }
+    setConnectedTeamMap((prev) => {
+      const next = { ...prev };
+      delete next[teamId];
+      return next;
+    });
+  }, []);
+
+  // Cleanup PeerJS host on unmount
+  useEffect(() => {
+    return () => {
+      hostRef.current?.destroy();
+    };
+  }, []);
+
+  // Broadcast STATE_SYNC whenever room-relevant state changes
+  useEffect(() => {
+    if (!remoteRoomCode || !hostRef.current) return;
+    hostRef.current.broadcast({
+      type: 'STATE_SYNC',
+      snapshot: buildRoomSnapshot({
+        roomCode: remoteRoomCode,
+        screen,
+        config,
+        connectedTeamMap,
+        draft,
+        season,
+      }),
+    });
+  }, [remoteRoomCode, screen, config, connectedTeamMap, draft, season]);
+
+  // Send fresh POOL_SYNC whenever poolVersion increments (draft start or reroll)
+  useEffect(() => {
+    if (!remoteRoomCode || !draft || !hostRef.current) return;
+    for (const [teamId, info] of Object.entries(connectedTeamMap)) {
+      hostRef.current.sendToPeer(info.peerId, {
+        type: 'POOL_SYNC',
+        poolVersion,
+        cards: getPoolForTeam(draft, teamId),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poolVersion, remoteRoomCode]);
+
+  const handleToggleHostOverride = useCallback((teamId: string) => {
+    setHostOverrideTeamIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(teamId)) next.delete(teamId);
+      else next.add(teamId);
+      return next;
+    });
+  }, []);
 
   const handleChangeConfig = (next: GameConfig) => {
     setConfig(next);
@@ -162,6 +476,7 @@ export default function App() {
     if (!dataset) return;
     const nextDraft = createDraftState(dataset.allCards, config);
     setDraft(nextDraft);
+    setPoolVersion((v) => v + 1);
     setSeason(null);
     setSavedSeasonId(null);
     setScreen('draft');
@@ -226,6 +541,21 @@ export default function App() {
     setDraft((prev) => (prev ? runCpuWaiverStep(prev) : prev));
   }, []);
 
+  // --- Guest Smartphone Mode ---
+  if (isGuestMode) {
+    return (
+      <GuestApp
+        initialRoomCode={urlRoomCode}
+        onExitToHost={() => {
+          setIsGuestMode(false);
+          if (window.location.search) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+      />
+    );
+  }
+
   if (loadError) {
     return (
       <div className="flex min-h-svh items-center justify-center p-6">
@@ -265,6 +595,9 @@ export default function App() {
     return (
       <DraftScreen
         draft={draft}
+        remoteConnectedTeamIds={remoteConnectedTeamIds}
+        hostOverrideTeamIds={hostOverrideTeamIds}
+        onToggleHostOverride={handleToggleHostOverride}
         onSubmitBid={(teamId, cardId) =>
           setDraft((prev) => (prev ? submitSecretBid(prev, teamId, cardId) : prev))
         }
@@ -278,11 +611,12 @@ export default function App() {
         onAutoComplete={() =>
           setDraft((prev) => (prev ? autoCompleteDraft(prev) : prev))
         }
-        onRerollPool={() =>
+        onRerollPool={() => {
           setDraft((prev) =>
             prev ? rerollDraftPool(prev, dataset.allCards) : prev,
-          )
-        }
+          );
+          setPoolVersion((v) => v + 1);
+        }}
         onProceedToLineup={() => setScreen('lineup')}
         onBackToSetup={() => setScreen('setup')}
       />
@@ -334,6 +668,14 @@ export default function App() {
       wasUpdatedFromServer={dataset.wasUpdatedFromServer}
       config={config}
       hallOfFame={hallOfFame}
+      remoteRoomCode={remoteRoomCode}
+      remoteStatus={remoteStatus}
+      remoteError={remoteError}
+      connectedTeamMap={connectedTeamMap}
+      onOpenRoom={handleOpenRoom}
+      onCloseRoom={handleCloseRoom}
+      onKickTeam={handleKickTeam}
+      onEnterGuestMode={() => setIsGuestMode(true)}
       onChangeConfig={handleChangeConfig}
       onStartDraft={handleStartDraft}
       onForceRefreshData={() => void fetchData(true)}

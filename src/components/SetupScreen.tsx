@@ -24,6 +24,8 @@ import {
   getSingleYearShortcuts,
 } from '../data/teams';
 import { evaluatePoolAvailability } from '../engine/poolGenerator';
+import type { HostStatus } from '../remote/peerHost';
+import { HostRoomPanel } from './remote/HostRoomPanel';
 
 interface SetupScreenProps {
   allCards: PlayerCard[];
@@ -35,6 +37,14 @@ interface SetupScreenProps {
   wasUpdatedFromServer: boolean;
   config: GameConfig;
   hallOfFame: SeasonRecord[];
+  remoteRoomCode: string | null;
+  remoteStatus: HostStatus;
+  remoteError: string | null;
+  connectedTeamMap: Record<string, { peerId: string; guestName?: string }>;
+  onOpenRoom: () => void;
+  onCloseRoom: () => void;
+  onKickTeam: (teamId: string) => void;
+  onEnterGuestMode: () => void;
   onChangeConfig: (next: GameConfig) => void;
   onStartDraft: () => void;
   onForceRefreshData: () => void;
@@ -51,6 +61,14 @@ export function SetupScreen({
   wasUpdatedFromServer,
   config,
   hallOfFame,
+  remoteRoomCode,
+  remoteStatus,
+  remoteError,
+  connectedTeamMap,
+  onOpenRoom,
+  onCloseRoom,
+  onKickTeam,
+  onEnterGuestMode,
   onChangeConfig,
   onStartDraft,
   onForceRefreshData,
@@ -825,6 +843,18 @@ export function SetupScreen({
               {config.leagueSize}球団 × 各20名（野手9・先発6・中継ぎ4・抑え1）
             </p>
           </div>
+
+          <HostRoomPanel
+            roomCode={remoteRoomCode}
+            status={remoteStatus}
+            error={remoteError}
+            teams={activeTeams}
+            connectedTeamMap={connectedTeamMap}
+            onOpenRoom={onOpenRoom}
+            onCloseRoom={onCloseRoom}
+            onKickTeam={onKickTeam}
+            onEnterGuestMode={onEnterGuestMode}
+          />
         </aside>
       </div>
     </div>
